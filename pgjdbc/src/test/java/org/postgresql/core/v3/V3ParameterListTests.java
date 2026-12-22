@@ -5,11 +5,19 @@
 
 package org.postgresql.core.v3;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import org.postgresql.util.PSQLException;
+import org.postgresql.util.PSQLState;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.ByteArrayInputStream;
 import java.sql.SQLException;
 
 /**
@@ -60,5 +68,55 @@ class V3ParameterListTests {
     s1SPL.appendAll(s2SPL);
     assertEquals(
         "<[('1'::int4) ,('2'::int4) ,('3'::int4) ,('4'::int4) ,('5'::int4) ,('6'::int4) ,('7'::int4) ,('8'::int4)]>", s1SPL.toString(), "Expected string representation of values does not match outcome.");
+  }
+
+  @Test
+  void byteaStreamBoundInRangeIsReadAtBindTime() throws SQLException {
+    SimpleParameterList parameters = new SimpleParameterList(1, transferModeRegistry);
+    ByteArrayInputStream stream = new ByteArrayInputStream(new byte[]{1, 2, 3, 4});
+
+    parameters.setBytea(1, stream);
+
+    assertEquals(0, stream.available(), "bytes left in the stream after setBytea(1, stream)");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 2})
+  void byteaStreamBoundOutOfRangeIsRejectedUnread(int index) {
+    SimpleParameterList parameters = new SimpleParameterList(1, transferModeRegistry);
+    ByteArrayInputStream stream = new ByteArrayInputStream(new byte[]{1, 2, 3, 4});
+
+    PSQLException e = assertThrows(PSQLException.class, () -> parameters.setBytea(index, stream));
+
+    assertAll(
+        () -> assertEquals(PSQLState.INVALID_PARAMETER_VALUE.getState(), e.getSQLState(),
+            "SQLState of setBytea(" + index + ", stream)"),
+        () -> assertEquals(4, stream.available(),
+            "bytes left in the stream after setBytea(" + index + ", stream)"));
+  }
+
+  @Test
+  void textStreamBoundInRangeIsReadAtBindTime() throws SQLException {
+    SimpleParameterList parameters = new SimpleParameterList(1, transferModeRegistry);
+    ByteArrayInputStream stream = new ByteArrayInputStream(new byte[]{'a', 'b', 'c', 'd'});
+
+    parameters.setText(1, stream);
+
+    assertEquals(0, stream.available(), "bytes left in the stream after setText(1, stream)");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 2})
+  void textStreamBoundOutOfRangeIsRejectedUnread(int index) {
+    SimpleParameterList parameters = new SimpleParameterList(1, transferModeRegistry);
+    ByteArrayInputStream stream = new ByteArrayInputStream(new byte[]{'a', 'b', 'c', 'd'});
+
+    PSQLException e = assertThrows(PSQLException.class, () -> parameters.setText(index, stream));
+
+    assertAll(
+        () -> assertEquals(PSQLState.INVALID_PARAMETER_VALUE.getState(), e.getSQLState(),
+            "SQLState of setText(" + index + ", stream)"),
+        () -> assertEquals(4, stream.available(),
+            "bytes left in the stream after setText(" + index + ", stream)"));
   }
 }

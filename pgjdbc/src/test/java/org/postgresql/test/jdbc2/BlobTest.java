@@ -5,9 +5,11 @@
 
 package org.postgresql.test.jdbc2;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -18,6 +20,7 @@ import org.postgresql.largeobject.LargeObject;
 import org.postgresql.largeobject.LargeObjectManager;
 import org.postgresql.test.TestUtil;
 import org.postgresql.test.annotations.EnabledForServerVersionRange;
+import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 
 import org.junit.jupiter.api.AfterAll;
@@ -28,9 +31,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.FilterReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.Reader;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.sql.Blob;
 import java.sql.Clob;
@@ -45,6 +51,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import javax.sql.rowset.serial.SerialBlob;
 import javax.sql.rowset.serial.SerialClob;
+import javax.sql.rowset.serial.SerialException;
 
 /**
  * Some simple tests based on problems reported by users. Hopefully these will help prevent previous
@@ -283,6 +290,116 @@ class BlobTest {
         );
         assertEquals(contents.length, clob.length(), "clob.length()");
       }
+    }
+  }
+
+  private static class CloseCountingReader extends StringReader {
+    int closeCount;
+
+    CloseCountingReader(String s) {
+      super(s);
+    }
+
+    @Override
+    public void close() {
+      closeCount++;
+      super.close();
+    }
+  }
+
+  private static Clob clobReading(Reader reader) throws SQLException {
+    return new SerialClob("abc".toCharArray()) {
+      @Override
+      public Reader getCharacterStream() {
+        return reader;
+      }
+    };
+  }
+
+  @Test
+  void setClobClosesTheReaderAfterCopyingIt() throws Exception {
+    CloseCountingReader reader = new CloseCountingReader("abc");
+    try (PreparedStatement pstmt =
+             con.prepareStatement("INSERT INTO testblob(id, lo) VALUES (?, ?)")) {
+      pstmt.setString(1, "setClobClosesReader");
+
+      pstmt.setClob(2, clobReading(reader));
+      pstmt.executeUpdate();
+
+      assertEquals(1, reader.closeCount, "close() calls on the reader of the Clob");
+    }
+  }
+
+  @Test
+  void setClobBindsTheCopiedValueWhenClosingTheReaderFails() throws Exception {
+    Reader reader = new FilterReader(new StringReader("abc")) {
+      @Override
+      public void close() throws IOException {
+        throw new IOException("close failed");
+      }
+    };
+    try (PreparedStatement pstmt =
+             con.prepareStatement("INSERT INTO testblob(id, lo) VALUES (?, ?)")) {
+      pstmt.setString(1, "setClobCloseFails");
+      assertThrows(PSQLException.class, () -> pstmt.setClob(2, clobReading(reader)));
+
+      pstmt.executeUpdate();
+    }
+    try (Statement stmt = con.createStatement();
+         ResultSet rs = stmt.executeQuery("SELECT lo FROM testblob WHERE id = 'setClobCloseFails'")) {
+      assertTrue(rs.next(), "rs.next()");
+      assertEquals("abc", rs.getClob(1).getSubString(1, 3),
+          "large object bound by setClob before the reader failed to close");
+    }
+  }
+
+  @Test
+  void setClobClosesTheReaderWhenReadingFails() throws Exception {
+    IOException readFailure = new IOException("read failed");
+    CloseCountingReader reader = new CloseCountingReader("abc") {
+      @Override
+      public int read() throws IOException {
+        throw readFailure;
+      }
+    };
+    try (PreparedStatement pstmt =
+             con.prepareStatement("INSERT INTO testblob(id, lo) VALUES (?, ?)")) {
+      PSQLException e =
+          assertThrows(PSQLException.class, () -> pstmt.setClob(2, clobReading(reader)));
+
+      assertAll(
+          () -> assertEquals(PSQLState.UNEXPECTED_ERROR.getState(), e.getSQLState(),
+              "SQLState of setClob when the reader throws"),
+          () -> assertSame(readFailure, e.getCause(), "cause of the setClob failure"),
+          () -> assertEquals(1, reader.closeCount, "close() calls on the reader of the Clob"));
+    } finally {
+      // setClob created a large object before the read failed; nothing references it
+      con.rollback();
+    }
+  }
+
+  @Test
+  void setClobClosesTheReaderWhenLengthFails() throws Exception {
+    SerialException lengthFailure = new SerialException("length failed");
+    CloseCountingReader reader = new CloseCountingReader("abc");
+    Clob clob = new SerialClob("abc".toCharArray()) {
+      @Override
+      public Reader getCharacterStream() {
+        return reader;
+      }
+
+      @Override
+      public long length() throws SerialException {
+        throw lengthFailure;
+      }
+    };
+    try (PreparedStatement pstmt =
+             con.prepareStatement("INSERT INTO testblob(id, lo) VALUES (?, ?)")) {
+      SQLException e = assertThrows(SQLException.class, () -> pstmt.setClob(2, clob));
+
+      assertAll(
+          () -> assertSame(lengthFailure, e, "exception thrown by setClob"),
+          () -> assertEquals(1, reader.closeCount, "close() calls on the reader of the Clob"));
     }
   }
 

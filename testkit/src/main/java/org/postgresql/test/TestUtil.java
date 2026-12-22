@@ -27,6 +27,7 @@ import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -237,8 +238,8 @@ public class TestUtil {
               + " does not exist. Consider adding it to specify test db host and login");
           continue;
         }
-        try {
-          p.load(FileUtils.newBufferedInputStream(f));
+        try (InputStream in = FileUtils.newBufferedInputStream(f)) {
+          p.load(in);
         } catch (IOException ex) {
           // ignore
         }

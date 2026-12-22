@@ -56,24 +56,35 @@ class SimpleParameterList implements V3ParameterList {
 
   @Override
   public void registerOutParameter(int index, int sqlType) throws SQLException {
-    if (index < 1 || index > paramValues.length) {
-      throw new PSQLException(
-          GT.tr("The column index is out of range: {0}, number of columns: {1}.",
-              index, paramValues.length),
-          PSQLState.INVALID_PARAMETER_VALUE);
-    }
+    checkIndex(index);
 
     flags[index - 1] |= OUT;
   }
 
-  private void bind(int index, Object value, int oid, byte binary) throws SQLException {
+  private void checkIndex(int index) throws PSQLException {
     if (index < 1 || index > paramValues.length) {
       throw new PSQLException(
           GT.tr("The column index is out of range: {0}, number of columns: {1}.",
               index, paramValues.length),
           PSQLState.INVALID_PARAMETER_VALUE);
     }
+  }
 
+  /**
+   * Binds a stream value to a parameter whose index passed {@link #checkIndex(int)}.
+   */
+  // paramValues keeps the wrapper: writeV3Value closes it after sending the value, and
+  // StreamWrapper registers a cleaner that deletes the temporary file of a value never sent.
+  private void bindStream(int index, StreamWrapper value, int oid, byte binary) {
+    store(index, value, oid, binary);
+  }
+
+  private void bind(int index, Object value, int oid, byte binary) throws SQLException {
+    checkIndex(index);
+    store(index, value, oid, binary);
+  }
+
+  private void store(int index, Object value, int oid, byte binary) {
     --index;
 
     encoded[index] = null;
@@ -148,17 +159,20 @@ class SimpleParameterList implements V3ParameterList {
 
   @Override
   public void setBytea(@Positive int index, byte[] data, int offset, @NonNegative int length) throws SQLException {
-    bind(index, new StreamWrapper(data, offset, length), Oid.BYTEA, BINARY);
+    checkIndex(index);
+    bindStream(index, new StreamWrapper(data, offset, length), Oid.BYTEA, BINARY);
   }
 
   @Override
   public void setBytea(@Positive int index, InputStream stream, @NonNegative int length) throws SQLException {
-    bind(index, new StreamWrapper(stream, length), Oid.BYTEA, BINARY);
+    checkIndex(index);
+    bindStream(index, new StreamWrapper(stream, length), Oid.BYTEA, BINARY);
   }
 
   @Override
   public void setBytea(@Positive int index, InputStream stream) throws SQLException {
-    bind(index, new StreamWrapper(stream), Oid.BYTEA, BINARY);
+    checkIndex(index);
+    bindStream(index, new StreamWrapper(stream), Oid.BYTEA, BINARY);
   }
 
   @Override
@@ -168,7 +182,8 @@ class SimpleParameterList implements V3ParameterList {
 
   @Override
   public void setText(@Positive int index, InputStream stream) throws SQLException {
-    bind(index, new StreamWrapper(stream), Oid.TEXT, TEXT);
+    checkIndex(index);
+    bindStream(index, new StreamWrapper(stream), Oid.TEXT, TEXT);
   }
 
   @Override

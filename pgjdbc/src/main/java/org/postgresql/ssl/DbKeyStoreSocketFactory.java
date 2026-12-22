@@ -32,7 +32,9 @@ public abstract class DbKeyStoreSocketFactory extends WrappedFactory {
       // Call of the sub-class method during object initialization is generally a bad idea
       // Currently we suppress it with method.invocation
       password = getKeyStorePassword();
-      keys.load(getKeyStoreStream(), password);
+      try (InputStream keyStoreStream = getKeyStoreStream()) {
+        keys.load(keyStoreStream, password);
+      }
     } catch (GeneralSecurityException gse) {
       throw new DbKeyStoreSocketException("Failed to load keystore: " + gse.getMessage());
     } catch (FileNotFoundException fnfe) {
@@ -60,6 +62,12 @@ public abstract class DbKeyStoreSocketFactory extends WrappedFactory {
 
   public abstract char[] getKeyStorePassword();
 
+  /**
+   * Returns the stream to read the JKS keystore from. The constructor closes the stream after it
+   * loads the keystore, whether or not the load succeeds.
+   *
+   * @return the keystore stream
+   */
   public abstract InputStream getKeyStoreStream();
 
   public static class DbKeyStoreSocketException extends Exception {

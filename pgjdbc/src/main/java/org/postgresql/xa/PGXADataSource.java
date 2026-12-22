@@ -8,6 +8,7 @@ package org.postgresql.xa;
 import org.postgresql.core.BaseConnection;
 import org.postgresql.ds.common.BaseDataSource;
 import org.postgresql.util.DriverInfo;
+import org.postgresql.util.internal.Throwables;
 
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -50,7 +51,12 @@ public class PGXADataSource extends BaseDataSource implements XADataSource {
   public XAConnection getXAConnection(@Nullable String user, @Nullable String password)
       throws SQLException {
     Connection con = super.getConnection(user, password);
-    return new PGXAConnection((BaseConnection) con);
+    try {
+      return new PGXAConnection((BaseConnection) con);
+    } catch (Throwable t) {
+      Throwables.closeAfterFailure(con, t);
+      throw t;
+    }
   }
 
   @Override

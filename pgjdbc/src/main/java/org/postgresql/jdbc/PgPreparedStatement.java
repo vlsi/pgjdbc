@@ -1364,36 +1364,33 @@ class PgPreparedStatement extends PgStatement implements PreparedStatement {
       return;
     }
 
-    Reader inStream = x.getCharacterStream();
-    int length = (int) x.length();
-    if (length < 0) {
-      // See #setBlob(int, Blob)
-      length = Integer.MAX_VALUE;
-    }
-    LargeObjectManager lom = connection.getLargeObjectAPI();
-    long oid = lom.createLO();
-    LargeObject lob = lom.open(oid);
-    Charset connectionCharset = Charset.forName(connection.getEncoding().name());
-    OutputStream los = lob.getOutputStream();
-    Writer lw = new OutputStreamWriter(los, connectionCharset);
-    try {
-      // could be buffered, but then the OutputStream returned by LargeObject
-      // is buffered internally anyhow, so there would be no performance
-      // boost gained, if anything it would be worse!
-      int c = inStream.read();
-      int p = 0;
-      while (c > -1 && p < length) {
-        lw.write(c);
-        c = inStream.read();
-        p++;
+    try (Reader inStream = x.getCharacterStream()) {
+      int length = (int) x.length();
+      if (length < 0) {
+        // See #setBlob(int, Blob)
+        length = Integer.MAX_VALUE;
       }
-      lw.close();
+      LargeObjectManager lom = connection.getLargeObjectAPI();
+      long oid = lom.createLO();
+      Charset connectionCharset = Charset.forName(connection.getEncoding().name());
+      try (LargeObject lob = lom.open(oid);
+           Writer lw = new OutputStreamWriter(lob.getOutputStream(), connectionCharset)) {
+        // could be buffered, but then the OutputStream returned by LargeObject
+        // is buffered internally anyhow, so there would be no performance
+        // boost gained, if anything it would be worse!
+        int c = inStream.read();
+        int p = 0;
+        while (c > -1 && p < length) {
+          lw.write(c);
+          c = inStream.read();
+          p++;
+        }
+      }
+      setLong(i, oid);
     } catch (IOException se) {
       throw new PSQLException(GT.tr("Unexpected error writing large object to database."),
           PSQLState.UNEXPECTED_ERROR, se);
     }
-    // lob is closed by the stream so don't call lob.close()
-    setLong(i, oid);
   }
 
   @Override

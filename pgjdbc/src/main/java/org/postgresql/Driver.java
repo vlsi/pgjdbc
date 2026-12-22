@@ -191,9 +191,9 @@ public class Driver implements java.sql.Driver {
     for (int i = urls.size() - 1; i >= 0; i--) {
       URL url = urls.get(i);
       LOGGER.log(Level.FINE, "Loading driver configuration from: {0}", url);
-      InputStream is = url.openStream();
-      merged.load(is);
-      is.close();
+      try (InputStream is = url.openStream()) {
+        merged.load(is);
+      }
     }
 
     return merged;
