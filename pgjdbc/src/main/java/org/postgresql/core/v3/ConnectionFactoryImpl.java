@@ -45,6 +45,7 @@ import org.postgresql.util.ServerErrorMessage;
 import org.postgresql.util.internal.Nullness;
 import org.postgresql.util.internal.Throwables;
 
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
@@ -126,6 +127,9 @@ public class ConnectionFactoryImpl extends ConnectionFactory {
 
   private static final String IN_HOT_STANDBY = "in_hot_standby";
 
+  // argument: newInstance types its Object... arguments with no close obligation, and SSPIClient
+  // only borrows pgStream.
+  @SuppressWarnings("mustcall:argument")
   private static ISSPIClient createSSPI(PGStream pgStream,
       @Nullable String spnServiceClass,
       boolean enableNegotiate) {
@@ -567,7 +571,7 @@ public class ConnectionFactoryImpl extends ConnectionFactory {
     return start + tz.substring(4);
   }
 
-  private static PGStream enableGSSEncrypted(PGStream pgStream, GSSEncMode gssEncMode, String host, Properties info,
+  private static PGStream enableGSSEncrypted(@Owning PGStream pgStream, GSSEncMode gssEncMode, String host, Properties info,
       int connectTimeout)
       throws IOException, PSQLException {
 
@@ -674,7 +678,7 @@ public class ConnectionFactoryImpl extends ConnectionFactory {
     }
   }
 
-  private static PGStream enableSSL(PGStream pgStream, SslMode sslMode, Properties info,
+  private static PGStream enableSSL(@Owning PGStream pgStream, SslMode sslMode, Properties info,
       int connectTimeout)
       throws IOException, PSQLException {
     if (sslMode == SslMode.DISABLE) {

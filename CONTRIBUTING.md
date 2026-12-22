@@ -117,6 +117,7 @@ on a command line (the outputs are located in the relevant:
     ./gradlew style # update code formatting (for auto-correctable cases) and verify style (e.g. CheckStyle, ErrorProne, tab vs spaces, and so on)
     ./gradlew styleCheck # report code style violations
     ./gradlew -PenableErrorprone  -PenableCheckerframework classes # verify code with Error Prone tool and Checkerframework
+    ./gradlew -PenableResourceLeakChecker classes # verify that every Closeable the code opens is closed
 
     ./gradlew test # execute tests
     ./gradlew test --tests org.postgresql.test.ssl.SslTest # execute test by class
@@ -488,6 +489,38 @@ This is explained in the [Java Language Specification](https://docs.oracle.com/j
         // x[0]: nullable
         // x[0][0]: non-nullable
         String[] @Nullable [] x;
+
+### Resource leaks
+
+The [Resource Leak Checker](https://checkerframework.org/manual/#resource-leak-checker) verifies that every
+`Closeable` the code opens is closed on every path, including the paths where an exception is thrown.
+CI runs it in the `CheckerFramework` job together with the nullness checks. When one of the checkers reports an error,
+the other one can stay silent, so a leak may show up only after the nullness errors are fixed.
+Locally it does not need `-PenableCheckerframework`, and it takes about a minute.
+
+    ./gradlew -PenableResourceLeakChecker :postgresql:classes
+
+When the checker reports `required.method.not.called`, close the resource with try-with-resources where you can.
+Otherwise, tell the checker who owns it:
+
+* `@Owning` on a parameter or a field: the method or the object takes over the obligation to close the resource.
+* `@NotOwning` on a method: the caller gets a reference it must not close, as with `Statement.getConnection()`.
+* `@MustCallAlias` on a constructor and its parameter: closing the wrapper closes the wrapped resource,
+as with `VisibleBufferedInputStream`.
+
+The annotations come from `org.checkerframework.checker.mustcall.qual`.
+
+Where ownership leaves the reach of the checker, for example a stream stored in an object that is not `Closeable`,
+suppress the warning on the narrowest declaration, with a one-line comment that names what closes the resource:
+
+    // free() closes every LargeObject in subLOs.
+    @SuppressWarnings("required.method.not.called")
+
+A key that other checkers also report, such as `argument`, `assignment`, or `type.argument`, takes the `mustcall:`
+prefix (`@SuppressWarnings("mustcall:argument")`), so the suppression does not hide Nullness errors.
+
+The checker assumes that the implicit `close()` of a try-with-resources can throw, so a resource returned from
+inside `try (ResourceLock ignore = lock.obtain()) { ... }` is reported as leaked. Suppress that case the same way.
 
 ### Test
 

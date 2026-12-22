@@ -15,6 +15,7 @@ import org.postgresql.jdbc.EscapeSyntaxCallMode;
 import org.postgresql.jdbc.PreferQueryMode;
 import org.postgresql.util.HostSpec;
 
+import org.checkerframework.checker.mustcall.qual.NotOwning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.Closeable;
@@ -466,6 +467,7 @@ public interface QueryExecutor extends TypeTransferModeRegistry {
    * {@link QueryExecutor}.
    * @return action that would close the connection cleanly.
    */
+  @NotOwning
   Closeable getCloseAction();
 
   /**

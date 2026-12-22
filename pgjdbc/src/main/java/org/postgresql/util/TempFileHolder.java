@@ -5,6 +5,7 @@
 
 package org.postgresql.util;
 
+import org.checkerframework.checker.mustcall.qual.NotOwning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
@@ -28,6 +29,9 @@ class TempFileHolder implements LazyCleaner.CleaningAction<IOException> {
     this.tempFile = tempFile;
   }
 
+  // onClean closes the stream this method stores in the stream field.
+  @NotOwning
+  @SuppressWarnings("required.method.not.called")
   public InputStream getStream() throws IOException {
     InputStream stream = this.stream;
     if (stream == null) {

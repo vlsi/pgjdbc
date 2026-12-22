@@ -17,6 +17,8 @@ import org.postgresql.util.internal.PgBufferedOutputStream;
 import org.postgresql.util.internal.SourceStreamIOException;
 import org.postgresql.util.internal.Throwables;
 
+import org.checkerframework.checker.mustcall.qual.NotOwning;
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.ietf.jgss.GSSContext;
 import org.ietf.jgss.GSSException;
@@ -137,6 +139,9 @@ public class PGStream implements Closeable, Flushable {
 
   boolean gssEncrypted;
 
+  // The GSS streams wrap the current pgInput and pgOutput, which wrap the socket that close()
+  // closes.
+  @SuppressWarnings("required.method.not.called")
   public void setSecContext(GSSContext secContext) throws GSSException {
     MessageProp messageProp =  new MessageProp(0, true);
     // The new stream starts its own byte count, and the handshake is not message framed.
@@ -209,7 +214,7 @@ public class PGStream implements Closeable, Flushable {
   }
 
   @SuppressWarnings({"method.invocation", "initialization.fields.uninitialized"})
-  public PGStream(PGStream pgStream, int timeout) throws IOException {
+  public PGStream(@Owning PGStream pgStream, int timeout) throws IOException {
 
     /*
     Some defaults
@@ -273,6 +278,7 @@ public class PGStream implements Closeable, Flushable {
     return hostSpec;
   }
 
+  @NotOwning
   public Socket getSocket() {
     return connection;
   }
@@ -363,7 +369,9 @@ public class PGStream implements Closeable, Flushable {
    * @param socket the new socket to change to
    * @throws IOException if something goes wrong
    */
-  public void changeSocket(Socket socket) throws IOException {
+  // close() closes the socket stored in connection, and with it pgInput and pgOutput.
+  @SuppressWarnings("required.method.not.called")
+  public void changeSocket(@Owning Socket socket) throws IOException {
     assert connection != socket : "changeSocket is called with the current socket as argument."
         + " This is a no-op, however, it re-allocates buffered streams, so refrain from"
         + " excessive changeSocket calls";
@@ -416,7 +424,9 @@ public class PGStream implements Closeable, Flushable {
    *     encoding {@link Writer}. This method is unused and will be removed in a future release.
    */
   @Deprecated
-  public Writer getEncodingWriter() throws IOException {
+  // The writer wraps pgOutput, and close() of this PGStream closes pgOutput.
+  @SuppressWarnings("required.method.not.called")
+  public @NotOwning Writer getEncodingWriter() throws IOException {
     if (encoding == null) {
       throw new IOException("No encoding has been set on this connection");
     }
@@ -519,6 +529,7 @@ public class PGStream implements Closeable, Flushable {
     try {
       writer.writeTo(new ByteStreamWriter.ByteStreamTarget() {
         @Override
+        @NotOwning
         public OutputStream getOutputStream() {
           return fixedLengthStream;
         }

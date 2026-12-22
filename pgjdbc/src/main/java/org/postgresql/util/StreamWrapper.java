@@ -8,6 +8,7 @@ package org.postgresql.util;
 
 import static org.postgresql.util.internal.Nullness.castNonNull;
 
+import org.checkerframework.checker.mustcall.qual.NotOwning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.ByteArrayInputStream;
@@ -88,6 +89,7 @@ public final class StreamWrapper implements Closeable {
     }
   }
 
+  @NotOwning
   public InputStream getStream() throws IOException {
     if (stream != null) {
       return stream;

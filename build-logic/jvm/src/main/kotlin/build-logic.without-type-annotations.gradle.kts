@@ -21,12 +21,14 @@ val hiddenAnnotation = Regex(
             "Positive|NonNegative|IntRange|" +
             "GuardedBy|UnderInitialization|" +
             "Holding|" +
-            "DefaultQualifier)(?:\\([^)]*\\))?")
+            "MustCallAlias|MustCall|InheritableMustCall|Owning|NotOwning|CreatesMustCallFor|" +
+            "EnsuresCalledMethods|" +
+            "DefaultQualifier)(?![A-Za-z])(?:\\([^)]*\\))?")
 val hiddenImports = Regex("import org.checkerframework")
 
 val removeTypeAnnotations = tasks.register<Sync>("removeTypeAnnotations") {
     destinationDir = withoutAnnotations
-    inputs.property("regexpsUpdatedOn", "2020-08-25")
+    inputs.property("regexpsUpdatedOn", "2026-12-21")
     from(projectDir) {
         filteringCharset = Charsets.UTF_8.name()
         filter { x: String ->

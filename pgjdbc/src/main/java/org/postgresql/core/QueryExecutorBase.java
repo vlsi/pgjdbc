@@ -18,6 +18,8 @@ import org.postgresql.util.PSQLState;
 import org.postgresql.util.ServerErrorMessage;
 
 import org.checkerframework.checker.lock.qual.Holding;
+import org.checkerframework.checker.mustcall.qual.NotOwning;
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
@@ -77,8 +79,11 @@ public abstract class QueryExecutorBase implements QueryExecutor {
   protected final ResourceLock lock = new ResourceLock();
   protected final Condition lockCondition = lock.newCondition();
 
-  @SuppressWarnings({"assignment", "argument", "method.invocation"})
-  protected QueryExecutorBase(PGStream pgStream, int cancelSignalTimeout, Properties info) throws SQLException {
+  // required.method.not.called: createCloseAction() passes pgStream to closeAction, and both
+  // close() and the connection cleaner close it through closeAction. QueryExecutor is not
+  // Closeable, so the checker does not follow pgStream there.
+  @SuppressWarnings({"assignment", "argument", "method.invocation", "required.method.not.called"})
+  protected QueryExecutorBase(@Owning PGStream pgStream, int cancelSignalTimeout, Properties info) throws SQLException {
     this.pgStream = pgStream;
     this.protocolVersion = pgStream.getProtocolVersion();
     this.user = PGProperty.USER.getOrDefault(info);
@@ -164,6 +169,7 @@ public abstract class QueryExecutorBase implements QueryExecutor {
   }
 
   @Override
+  @NotOwning
   public Closeable getCloseAction() {
     return closeAction;
   }

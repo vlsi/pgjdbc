@@ -8,6 +8,10 @@ package org.postgresql.core;
 import org.postgresql.util.ByteConverter;
 import org.postgresql.util.GT;
 
+import org.checkerframework.checker.calledmethods.qual.EnsuresCalledMethods;
+import org.checkerframework.checker.mustcall.qual.MustCallAlias;
+import org.checkerframework.checker.mustcall.qual.Owning;
+
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -50,7 +54,7 @@ public class VisibleBufferedInputStream extends InputStream {
   /**
    * The wrapped input stream.
    */
-  private final InputStream wrapped;
+  private final @Owning InputStream wrapped;
 
   /**
    * The buffer.
@@ -92,7 +96,7 @@ public class VisibleBufferedInputStream extends InputStream {
    * @param in The stream to buffer.
    * @param bufferSize The initial size of the buffer.
    */
-  public VisibleBufferedInputStream(InputStream in, int bufferSize) {
+  public @MustCallAlias VisibleBufferedInputStream(@MustCallAlias InputStream in, int bufferSize) {
     this(in, bufferSize, NO_OP);
   }
 
@@ -103,8 +107,9 @@ public class VisibleBufferedInputStream extends InputStream {
    * @param bufferSize The initial size of the buffer.
    * @param onProtocolViolation run when a read is refused, so the owner can mark itself broken.
    */
-  public VisibleBufferedInputStream(InputStream in, int bufferSize, Runnable onProtocolViolation) {
-    wrapped = in;
+  public @MustCallAlias VisibleBufferedInputStream(@MustCallAlias InputStream in, int bufferSize,
+      Runnable onProtocolViolation) {
+    this.wrapped = in;
     initialSize = bufferSize < MINIMUM_READ ? MINIMUM_READ : bufferSize;
     buffer = new byte[initialSize];
     this.onProtocolViolation = onProtocolViolation;
@@ -421,6 +426,7 @@ public class VisibleBufferedInputStream extends InputStream {
    * {@inheritDoc}
    */
   @Override
+  @EnsuresCalledMethods(value = "this.wrapped", methods = "close")
   public void close() throws IOException {
     wrapped.close();
   }

@@ -38,7 +38,7 @@ if (!buildParameters.skipForbiddenApis) {
 }
 
 plugins.withId("java-base") {
-    if (buildParameters.enableCheckerframework) {
+    if (buildParameters.enableCheckerframework || buildParameters.enableResourceLeakChecker) {
         apply(plugin = "build-logic.checkerframework")
     }
     // Enable errorprone when executing ./gradlew style, ./gradlew :style, etc

@@ -1,8 +1,11 @@
 package java.sql;
 
+import org.checkerframework.checker.mustcall.qual.*;
 import org.checkerframework.checker.nullness.qual.*;
 
 class Statement {
+  @NotOwning
+  public Connection getConnection();
   public @Nullable SQLWarning getWarnings();
   public @Nullable ResultSet getResultSet();
 }

@@ -8,6 +8,7 @@ package org.postgresql.util;
 import org.postgresql.core.FixedLengthOutputStream;
 import org.postgresql.core.v3.SqlSerializationContext;
 
+import org.checkerframework.checker.mustcall.qual.MustCall;
 import org.checkerframework.checker.nullness.qual.PolyNull;
 
 import java.io.EOFException;
@@ -260,18 +261,7 @@ public class PGbytea {
       int len = bsw.getLength();
       StringBuilder sb = new StringBuilder(len * 2 + 11);
       sb.append("'\\x");
-      FixedLengthOutputStream str = new FixedLengthOutputStream(len, new OutputStream() {
-        @Override
-        public void write(int b) {
-          sb.append(Character.forDigit((b >> 4) & 0xf, 16));
-          sb.append(Character.forDigit(b & 0xf, 16));
-        }
-
-        @Override
-        public void write(byte[] b, int off, int len) throws IOException {
-          appendHexString(sb, b, off, len);
-        }
-      });
+      FixedLengthOutputStream str = new FixedLengthOutputStream(len, new HexOutputStream(sb));
       bsw.writeTo(() -> str);
       for (int i = 0; i < str.remaining(); i++) {
         sb.append("00");
@@ -286,6 +276,27 @@ public class PGbytea {
 
   private static boolean isHexDigit(char ch) {
     return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+  }
+
+  private static final class HexOutputStream extends OutputStream {
+    private final StringBuilder sb;
+
+    // close() is inherited from OutputStream as a no-op; this stream only appends to sb.
+    @SuppressWarnings({"mustcall:inconsistent.constructor.type", "mustcall:super.invocation"})
+    @MustCall({}) HexOutputStream(StringBuilder sb) {
+      this.sb = sb;
+    }
+
+    @Override
+    public void write(int b) {
+      sb.append(Character.forDigit((b >> 4) & 0xf, 16));
+      sb.append(Character.forDigit(b & 0xf, 16));
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) throws IOException {
+      appendHexString(sb, b, off, len);
+    }
   }
 
   private static boolean isByteaHexWhitespace(char ch) {

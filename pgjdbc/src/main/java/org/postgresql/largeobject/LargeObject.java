@@ -489,6 +489,8 @@ public class LargeObject
    * @return {@link OutputStream} from this object
    * @throws SQLException if a database-access error occurs.
    */
+  // os holds no resource but this object, which close() releases.
+  @SuppressWarnings("required.method.not.called")
   public OutputStream getOutputStream() throws SQLException {
     checkClosed();
     if (os == null) {

@@ -8,6 +8,8 @@ package org.postgresql.util.internal;
 import org.postgresql.util.ByteConverter;
 import org.postgresql.util.GT;
 
+import org.checkerframework.checker.mustcall.qual.MustCallAlias;
+
 import java.io.EOFException;
 import java.io.FilterOutputStream;
 import java.io.IOException;
@@ -31,7 +33,7 @@ public class PgBufferedOutputStream extends FilterOutputStream {
    */
   protected int count;
 
-  public PgBufferedOutputStream(OutputStream out, int bufferSize) {
+  public @MustCallAlias PgBufferedOutputStream(@MustCallAlias OutputStream out, int bufferSize) {
     super(out);
     buf = new byte[bufferSize];
   }

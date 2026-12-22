@@ -5,6 +5,8 @@
 
 package org.postgresql.util;
 
+import org.checkerframework.checker.mustcall.qual.NotOwning;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -72,6 +74,7 @@ public interface ByteStreamWriter {
      *
      * @return an output stream
      */
+    @NotOwning
     OutputStream getOutputStream();
   }
 }

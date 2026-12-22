@@ -24,6 +24,7 @@ import org.postgresql.util.internal.SourceStreamIOException;
 
 import org.checkerframework.checker.index.qual.NonNegative;
 import org.checkerframework.checker.index.qual.Positive;
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
@@ -75,7 +76,8 @@ class SimpleParameterList implements V3ParameterList {
    */
   // paramValues keeps the wrapper: writeV3Value closes it after sending the value, and
   // StreamWrapper registers a cleaner that deletes the temporary file of a value never sent.
-  private void bindStream(int index, StreamWrapper value, int oid, byte binary) {
+  @SuppressWarnings("required.method.not.called")
+  private void bindStream(int index, @Owning StreamWrapper value, int oid, byte binary) {
     store(index, value, oid, binary);
   }
 

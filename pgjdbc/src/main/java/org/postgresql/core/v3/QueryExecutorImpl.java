@@ -110,6 +110,7 @@ import org.postgresql.util.internal.IntSet;
 import org.postgresql.util.internal.SourceStreamIOException;
 import org.postgresql.util.internal.Throwables;
 
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
@@ -258,7 +259,7 @@ public class QueryExecutorImpl extends QueryExecutorBase {
 
   @SuppressWarnings({"assignment", "argument",
       "method.invocation"})
-  public QueryExecutorImpl(PGStream pgStream,
+  public QueryExecutorImpl(@Owning PGStream pgStream,
       int cancelSignalTimeout, Properties info) throws SQLException, IOException {
     super(pgStream, cancelSignalTimeout, info);
 

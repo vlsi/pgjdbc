@@ -19,6 +19,8 @@ public class PgBlob extends AbstractBlobClob implements Blob {
   }
 
   @Override
+  // The Resource Leak Checker assumes that closing the lock can throw after the stream is created.
+  @SuppressWarnings("required.method.not.called")
   public InputStream getBinaryStream(long pos, long length)
       throws SQLException {
     try (ResourceLock ignore = lock.obtain()) {

@@ -5,6 +5,10 @@
 
 package org.postgresql.util;
 
+import org.checkerframework.checker.calledmethods.qual.EnsuresCalledMethods;
+import org.checkerframework.checker.mustcall.qual.MustCallAlias;
+import org.checkerframework.checker.mustcall.qual.Owning;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
@@ -25,7 +29,7 @@ import java.nio.charset.StandardCharsets;
 public class ReaderInputStream extends InputStream {
   private static final int DEFAULT_CHAR_BUFFER_SIZE = 8 * 1024;
 
-  private final Reader reader;
+  private final @Owning Reader reader;
   private final CharsetEncoder encoder;
   private final ByteBuffer bbuf;
   private final CharBuffer cbuf;
@@ -36,7 +40,7 @@ public class ReaderInputStream extends InputStream {
   private boolean endOfInput;
   private final byte[] oneByte = new byte[1];
 
-  public ReaderInputStream(Reader reader) {
+  public @MustCallAlias ReaderInputStream(@MustCallAlias Reader reader) {
     this(reader, DEFAULT_CHAR_BUFFER_SIZE);
   }
 
@@ -46,7 +50,7 @@ public class ReaderInputStream extends InputStream {
    * Because this constructor is package-private, the unit test must be in
    * the same package.
    */
-  ReaderInputStream(Reader reader, int charBufferSize) {
+  @MustCallAlias ReaderInputStream(@MustCallAlias Reader reader, int charBufferSize) {
     if (reader == null) {
       throw new IllegalArgumentException("reader cannot be null");
     }
@@ -153,6 +157,7 @@ public class ReaderInputStream extends InputStream {
   }
 
   @Override
+  @EnsuresCalledMethods(value = "this.reader", methods = "close")
   public void close() throws IOException {
     endOfInput = true;
     reader.close();

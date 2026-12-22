@@ -126,6 +126,8 @@ public class BaseTest4 {
    * Dot not add {@code @BeforeEach} annotation when overriding the method.
    * @throws Exception if setup fails
    */
+  // tearDown() closes con, and unwrap returns con itself.
+  @SuppressWarnings("required.method.not.called")
   protected void setUp() throws Exception {
     Properties props = new Properties();
     updateProperties(props);
@@ -181,6 +183,8 @@ public class BaseTest4 {
     assumeTrue(TestUtil.haveMinimumServerVersion(con, version));
   }
 
+  // unwrap returns con itself, which tearDown() closes.
+  @SuppressWarnings({"required.method.not.called", "mustcall:type.arguments.not.inferred"})
   protected void assertBinaryForReceive(int oid, boolean expected, Supplier<String> message) throws SQLException {
     Connection con = Nullness.castNonNull(this.con, "connection");
     assertEquals(
@@ -189,6 +193,8 @@ public class BaseTest4 {
         () -> message.get() + ", useBinaryForReceive(oid=" + oid + ")");
   }
 
+  // unwrap returns con itself, which tearDown() closes.
+  @SuppressWarnings({"required.method.not.called", "mustcall:type.arguments.not.inferred"})
   protected void assertBinaryForSend(int oid, boolean expected, Supplier<String> message) throws SQLException {
     Connection con = Nullness.castNonNull(this.con, "connection");
     assertEquals(

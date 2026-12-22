@@ -46,6 +46,10 @@ buildParameters {
         defaultValue.set(false)
         description.set("Run CheckerFramework (nullness) verifications")
     }
+    bool("enableResourceLeakChecker") {
+        defaultValue.set(false)
+        description.set("Run CheckerFramework Resource Leak Checker: verify that every Closeable the code opens is closed")
+    }
     bool("enableErrorprone") {
         defaultValue.set(false)
         description.set("Run ErrorProne verifications")

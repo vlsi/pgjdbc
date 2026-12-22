@@ -15,6 +15,7 @@ import org.postgresql.util.GT;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.InputStream;
@@ -121,6 +122,8 @@ public abstract class AbstractBlobClob {
     }
   }
 
+  // The Resource Leak Checker assumes that closing the lock can throw after the stream is created.
+  @SuppressWarnings("required.method.not.called")
   public InputStream getBinaryStream() throws SQLException {
     try (ResourceLock ignore = lock.obtain()) {
       checkFreed();
@@ -131,6 +134,8 @@ public abstract class AbstractBlobClob {
     }
   }
 
+  // The Resource Leak Checker assumes that closing the lock can throw after the stream is created.
+  @SuppressWarnings("required.method.not.called")
   public OutputStream setBinaryStream(long pos) throws SQLException {
     try (ResourceLock ignore = lock.obtain()) {
       assertPosition(pos);
@@ -291,7 +296,9 @@ public abstract class AbstractBlobClob {
     }
   }
 
-  protected void addSubLO(LargeObject subLO) {
+  // free() closes every LargeObject in subLOs.
+  @SuppressWarnings("required.method.not.called")
+  protected void addSubLO(@Owning LargeObject subLO) {
     castNonNull(subLOs).add(subLO);
   }
 }

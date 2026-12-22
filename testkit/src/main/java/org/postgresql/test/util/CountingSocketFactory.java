@@ -93,7 +93,9 @@ public class CountingSocketFactory extends SocketFactory {
     this.counters = c;
   }
 
+  // override.return: the socket is not connected yet, so there is nothing to close.
   @Override
+  @SuppressWarnings("mustcall:override.return")
   public Socket createSocket() {
     return new CountingSocket(counters);
   }

@@ -21,6 +21,7 @@ import org.postgresql.util.PSQLState;
 import org.postgresql.util.SharedTimer;
 import org.postgresql.util.URLCoder;
 
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.io.IOException;
@@ -351,9 +352,15 @@ public class Driver implements java.sql.Driver {
    */
   private static class ConnectTask implements Runnable {
     private volatile boolean abandoned;
+    // type.argument: the Resource Leak Checker does not support a type argument with a close
+    // obligation.
+    @SuppressWarnings({"mustcall:type.argument", "mustcall:type.arguments.not.inferred"})
     private final AtomicReference<@Nullable Connection> establishedConnection = new AtomicReference<>();
+    @SuppressWarnings("mustcall:type.argument")
     private final FutureTask<Connection> futureTask;
 
+    // The connection reaches the caller through futureTask, or abandon() closes it.
+    @SuppressWarnings({"mustcall:type.arguments.not.inferred", "required.method.not.called"})
     ConnectTask(String url, Properties props) {
       this.futureTask = new FutureTask<>(() -> {
         Connection conn = makeConnection(url, props);
@@ -413,7 +420,7 @@ public class Driver implements java.sql.Driver {
       closeConnection(establishedConnection.getAndSet(null));
     }
 
-    private static void closeConnection(@Nullable Connection conn) {
+    private static void closeConnection(@Owning @Nullable Connection conn) {
       if (conn != null) {
         try {
           conn.close();

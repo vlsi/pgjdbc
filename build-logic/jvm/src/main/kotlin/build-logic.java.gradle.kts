@@ -75,7 +75,7 @@ tasks.configureEach<JavaCompile> {
         } else {
             // We use checkerframework for nullability mostly, so we don't want to see deprecation warnings
             compilerArgs.add("-Xmaxerrs")
-            compilerArgs.add("1")
+            compilerArgs.add("100")
         }
         if (buildParameters.failOnJavacWarning) {
             compilerArgs.add("-Werror")

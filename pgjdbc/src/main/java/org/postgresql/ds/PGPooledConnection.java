@@ -13,6 +13,7 @@ import org.postgresql.util.GT;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.lang.reflect.InvocationHandler;
@@ -54,13 +55,15 @@ public class PGPooledConnection implements PooledConnection {
    * @param autoCommit whether to autocommit
    * @param isXA whether connection is a XA connection
    */
-  public PGPooledConnection(Connection con, boolean autoCommit, boolean isXA) {
+  // close() closes con.
+  @SuppressWarnings("required.method.not.called")
+  public PGPooledConnection(@Owning Connection con, boolean autoCommit, boolean isXA) {
     this.con = con;
     this.autoCommit = autoCommit;
     this.isXA = isXA;
   }
 
-  public PGPooledConnection(Connection con, boolean autoCommit) {
+  public PGPooledConnection(@Owning Connection con, boolean autoCommit) {
     this(con, autoCommit, false);
   }
 
@@ -403,8 +406,9 @@ public class PGPooledConnection implements PooledConnection {
       this.st = st;
     }
 
+    // return: the handle Statement.getConnection() returns stays open after this call.
     @Override
-    @SuppressWarnings("throwing.nullable")
+    @SuppressWarnings({"throwing.nullable", "mustcall:return"})
     public @Nullable Object invoke(Object proxy, Method method, @Nullable Object[] args)
         throws Throwable {
       final String methodName = method.getName();

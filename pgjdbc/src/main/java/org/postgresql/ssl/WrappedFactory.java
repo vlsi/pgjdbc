@@ -5,6 +5,8 @@
 
 package org.postgresql.ssl;
 
+import org.checkerframework.checker.mustcall.qual.MustCallAlias;
+
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.Socket;
@@ -45,7 +47,8 @@ public abstract class WrappedFactory extends SSLSocketFactory {
   }
 
   @Override
-  public Socket createSocket(Socket socket, String host, int port, boolean autoClose)
+  public @MustCallAlias Socket createSocket(@MustCallAlias Socket socket, String host, int port,
+      boolean autoClose)
       throws IOException {
     return factory.createSocket(socket, host, port, autoClose);
   }

@@ -22,7 +22,8 @@ import java.util.logging.Logger;
 public class QueryExecutorCloseAction implements Closeable {
   private static final Logger LOGGER = Logger.getLogger(QueryExecutorBase.class.getName());
 
-  @SuppressWarnings("RedundantCast")
+  // type.argument: the Resource Leak Checker does not support a type argument with a close obligation.
+  @SuppressWarnings({"RedundantCast", "mustcall:type.argument", "mustcall:type.arguments.not.inferred"})
   // Cast is needed for checkerframework to accept the code
   private static final AtomicReferenceFieldUpdater<QueryExecutorCloseAction, @Nullable PGStream> PG_STREAM_UPDATER =
       AtomicReferenceFieldUpdater.newUpdater(

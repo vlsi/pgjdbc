@@ -5,6 +5,8 @@
 
 package org.postgresql.core;
 
+import org.checkerframework.checker.mustcall.qual.MustCall;
+
 import java.io.IOException;
 import java.io.OutputStream;
 
@@ -17,7 +19,9 @@ public class FixedLengthOutputStream extends OutputStream {
   private final OutputStream target;
   private int written;
 
-  public FixedLengthOutputStream(int size, OutputStream target) {
+  // close() is inherited from OutputStream as a no-op and does not close target.
+  @SuppressWarnings({"mustcall:inconsistent.constructor.type", "mustcall:super.invocation"})
+  public @MustCall({}) FixedLengthOutputStream(int size, OutputStream target) {
     this.size = size;
     this.target = target;
   }

@@ -15,6 +15,7 @@ import org.postgresql.util.GT;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.lang.reflect.InvocationHandler;
@@ -78,7 +79,7 @@ public class PGXAConnection extends PGPooledConnection implements XAConnection, 
     }
   }
 
-  public PGXAConnection(BaseConnection conn) throws SQLException {
+  public PGXAConnection(@Owning BaseConnection conn) throws SQLException {
     super(conn, true, true);
     this.conn = conn;
     this.state = State.IDLE;
@@ -87,7 +88,9 @@ public class PGXAConnection extends PGPooledConnection implements XAConnection, 
   /**
    * XAConnection interface.
    */
+  // The returned proxy passes close() to conn.
   @Override
+  @SuppressWarnings("required.method.not.called")
   public Connection getConnection() throws SQLException {
     Connection conn = super.getConnection();
 
@@ -124,8 +127,9 @@ public class PGXAConnection extends PGPooledConnection implements XAConnection, 
       this.con = con;
     }
 
+    // assignment: the unwrapped argument stays open after this call.
     @Override
-    @SuppressWarnings("throwing.nullable")
+    @SuppressWarnings({"throwing.nullable", "mustcall:assignment"})
     public @Nullable Object invoke(Object proxy, Method method, @Nullable Object[] args) throws Throwable {
       if (state != State.IDLE) {
         String methodName = method.getName();

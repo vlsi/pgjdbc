@@ -30,6 +30,7 @@ import org.postgresql.util.PSQLState;
 import org.checkerframework.checker.index.qual.NonNegative;
 import org.checkerframework.checker.lock.qual.GuardedBy;
 import org.checkerframework.checker.lock.qual.Holding;
+import org.checkerframework.checker.mustcall.qual.NotOwning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
@@ -202,6 +203,7 @@ public class PgStatement implements Statement, BaseStatement {
     return newResult;
   }
 
+  @NotOwning
   public BaseConnection getPGConnection() {
     return connection;
   }
@@ -986,6 +988,7 @@ public class PgStatement implements Statement, BaseStatement {
   }
 
   @Override
+  @NotOwning
   public Connection getConnection() throws SQLException {
     return connection;
   }

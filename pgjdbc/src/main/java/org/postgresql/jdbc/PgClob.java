@@ -69,6 +69,8 @@ public class PgClob extends AbstractBlobClob implements Clob {
     return getBinaryStream();
   }
 
+  // The Resource Leak Checker assumes that closing the lock can throw after the reader is created.
+  @SuppressWarnings("required.method.not.called")
   @Override
   public Reader getCharacterStream() throws SQLException {
     try (ResourceLock ignore = lock.obtain()) {

@@ -20,6 +20,7 @@ import org.postgresql.util.GT;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 
+import org.checkerframework.checker.mustcall.qual.NotOwning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.sql.Array;
@@ -106,6 +107,7 @@ public class PgArray implements Array {
     this.fieldBytes = fieldBytes;
   }
 
+  @NotOwning
   private BaseConnection getConnection() {
     return castNonNull(connection);
   }

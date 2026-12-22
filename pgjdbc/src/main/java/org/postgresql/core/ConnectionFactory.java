@@ -14,6 +14,7 @@ import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
 import org.postgresql.util.internal.Throwables;
 
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 import java.sql.SQLException;
@@ -85,7 +86,7 @@ public abstract class ConnectionFactory {
    * @param newStream the stream to close, or {@code null}
    * @param baseThrowable the failure that stopped the connection attempt
    */
-  protected void closeStream(@Nullable PGStream newStream, Throwable baseThrowable) {
+  protected void closeStream(@Owning @Nullable PGStream newStream, Throwable baseThrowable) {
     Throwables.closeAfterFailure(newStream, baseThrowable);
   }
 }

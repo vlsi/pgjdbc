@@ -5,6 +5,8 @@
 
 package org.postgresql.util.internal;
 
+import org.checkerframework.checker.mustcall.qual.MustCall;
+import org.checkerframework.checker.mustcall.qual.Owning;
 import org.checkerframework.checker.nullness.qual.Nullable;
 
 /**
@@ -44,7 +46,7 @@ public final class Throwables {
    * @param resource the resource to close, or {@code null} for none
    * @param primary the failure the caller throws
    */
-  public static void closeAfterFailure(@Nullable AutoCloseable resource,
+  public static void closeAfterFailure(@Owning @Nullable @MustCall("close") AutoCloseable resource,
       Throwable primary) {
     if (resource == null) {
       return;
