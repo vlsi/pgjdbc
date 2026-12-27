@@ -23,6 +23,7 @@ import org.postgresql.util.URLCoder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.beans.BeanInfo;
 import java.beans.Introspector;
@@ -34,6 +35,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 
+@Isolated("Sets the ssl system property")
 class PGPropertyTest {
 
   /**

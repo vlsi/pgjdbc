@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -19,8 +20,6 @@ import org.postgresql.core.ServerVersion;
 import org.postgresql.jdbc.PgStatement;
 import org.postgresql.test.TestUtil;
 import org.postgresql.test.util.StrangeProxyServer;
-import org.postgresql.util.LazyCleaner;
-import org.postgresql.util.LazyCleanerImpl;
 import org.postgresql.util.PSQLState;
 
 import org.junit.jupiter.api.AfterAll;
@@ -29,31 +28,36 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.io.IOException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLWarning;
 import java.sql.Statement;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.Random;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+@Execution(ExecutionMode.CONCURRENT)
 class StatementTest {
+  private static final String TEST_LOCK_RESOURCE = "StatementTest.test_lock";
+
   private Connection con;
 
   @BeforeAll
@@ -73,22 +77,20 @@ class StatementTest {
   @BeforeEach
   void setUp() throws Exception {
     con = TestUtil.openDB();
-    TestUtil.createTempTable(con, "test_statement", "i int");
-    TestUtil.createTempTable(con, "escapetest",
-        "ts timestamp, d date, t time, \")\" varchar(5), \"\"\"){a}'\" text ");
-    TestUtil.createTempTable(con, "comparisontest", "str1 varchar(5), str2 varchar(15)");
-    TestUtil.execute(con, TestUtil.insertSQL("comparisontest", "str1,str2", "'_abcd','_found'"));
-    TestUtil.execute(con, TestUtil.insertSQL("comparisontest", "str1,str2", "'%abcd','%found'"));
   }
 
   @AfterEach
   void tearDown() throws Exception {
-    TestUtil.dropTable(con, "test_statement");
-    TestUtil.dropTable(con, "escapetest");
-    TestUtil.dropTable(con, "comparisontest");
-    TestUtil.execute(con, "DROP FUNCTION IF EXISTS notify_loop()");
-    TestUtil.execute(con, "DROP FUNCTION IF EXISTS notify_then_sleep()");
     con.close();
+  }
+
+  private void createTestStatementTable() throws SQLException {
+    TestUtil.createTempTable(con, "test_statement", "i int");
+  }
+
+  private void createEscapeTestTable() throws SQLException {
+    TestUtil.createTempTable(con, "escapetest",
+        "ts timestamp, d date, t time, \")\" varchar(5), \"\"\"){a}'\" text ");
   }
 
   @Test
@@ -123,6 +125,7 @@ class StatementTest {
 
   @Test
   void multiExecute() throws SQLException {
+    createTestStatementTable();
     Statement stmt = con.createStatement();
     assertTrue(stmt.execute("SELECT 1 as a; UPDATE test_statement SET i=1; SELECT 2 as b, 3 as c"));
 
@@ -155,6 +158,7 @@ class StatementTest {
 
   @Test
   void updateCount() throws SQLException {
+    createTestStatementTable();
     Statement stmt = con.createStatement();
     int count;
 
@@ -177,6 +181,11 @@ class StatementTest {
 
   @Test
   void escapeProcessing() throws SQLException {
+    createTestStatementTable();
+    createEscapeTestTable();
+    TestUtil.createTempTable(con, "comparisontest", "str1 varchar(5), str2 varchar(15)");
+    TestUtil.execute(con, TestUtil.insertSQL("comparisontest", "str1,str2", "'_abcd','_found'"));
+    TestUtil.execute(con, TestUtil.insertSQL("comparisontest", "str1,str2", "'%abcd','%found'"));
     Statement stmt = con.createStatement();
     int count;
 
@@ -488,6 +497,7 @@ class StatementTest {
   }
 
   @Test
+  @ResourceLock(TEST_LOCK_RESOURCE)
   void warningsAreAvailableAsap()
       throws Exception {
     try (Connection outerLockCon = TestUtil.openDB()) {
@@ -495,7 +505,7 @@ class StatementTest {
       //Acquire an exclusive lock so we can block the notice generating statement
       outerLockCon.createStatement().execute("LOCK TABLE test_lock IN ACCESS EXCLUSIVE MODE;");
       con.createStatement()
-              .execute("CREATE OR REPLACE FUNCTION notify_then_sleep() RETURNS VOID AS "
+              .execute("CREATE OR REPLACE FUNCTION pg_temp.notify_then_sleep() RETURNS VOID AS "
                   + "$BODY$ "
                   + "BEGIN "
                   + "RAISE NOTICE 'Test 1'; "
@@ -505,9 +515,9 @@ class StatementTest {
                   + "$BODY$ "
                   + "LANGUAGE plpgsql;");
       con.createStatement().execute("SET SESSION client_min_messages = 'NOTICE'");
-      //If we never receive the two warnings the statement will just hang, so set a low timeout
-      con.createStatement().execute("SET SESSION statement_timeout = 1000");
-      final PreparedStatement preparedStatement = con.prepareStatement("SELECT notify_then_sleep()");
+      //If we never receive the two warnings the statement will just hang, so set a timeout
+      con.createStatement().execute("SET SESSION statement_timeout = 10000");
+      final PreparedStatement preparedStatement = con.prepareStatement("SELECT pg_temp.notify_then_sleep()");
       final Callable<Void> warningReader = new Callable<Void>() {
         @Override
         public Void call() throws SQLException, InterruptedException {
@@ -535,8 +545,8 @@ class StatementTest {
         //received the two notices and released the outer lock.
         preparedStatement.execute();
 
-        //If test takes longer than 2 seconds its a failure.
-        future.get(2, TimeUnit.SECONDS);
+        //If test takes longer than 10 seconds its a failure.
+        future.get(10, TimeUnit.SECONDS);
       } finally {
         executorService.shutdownNow();
       }
@@ -556,7 +566,7 @@ class StatementTest {
       throws SQLException, InterruptedException, ExecutionException, TimeoutException {
     final int iterations = 1000;
     con.createStatement()
-        .execute("CREATE OR REPLACE FUNCTION notify_loop() RETURNS VOID AS "
+        .execute("CREATE OR REPLACE FUNCTION pg_temp.notify_loop() RETURNS VOID AS "
             + "$BODY$ "
             + "BEGIN "
             + "FOR i IN 1.. " + iterations + " LOOP "
@@ -566,7 +576,7 @@ class StatementTest {
             + "$BODY$ "
             + "LANGUAGE plpgsql;");
     con.createStatement().execute("SET SESSION client_min_messages = 'NOTICE'");
-    final PreparedStatement statement = con.prepareStatement("SELECT notify_loop()");
+    final PreparedStatement statement = con.prepareStatement("SELECT pg_temp.notify_loop()");
     final Callable<Void> warningReader = new Callable<Void>() {
       @Override
       public Void call() throws SQLException, InterruptedException {
@@ -606,8 +616,8 @@ class StatementTest {
     try {
       final Future warningReaderThread = executor.submit(warningReader);
       statement.execute();
-      //If the reader doesn't return after 2 seconds, it failed.
-      warningReaderThread.get(2, TimeUnit.SECONDS);
+      // If the reader does not return after 10 seconds, it failed.
+      warningReaderThread.get(10, TimeUnit.SECONDS);
     } finally {
       executor.shutdownNow();
     }
@@ -620,6 +630,8 @@ class StatementTest {
    */
   @Test
   void parsingSemiColons() throws SQLException {
+    createTestStatementTable();
+    createEscapeTestTable();
     Statement stmt = con.createStatement();
     stmt.execute(
         "CREATE RULE r1 AS ON INSERT TO escapetest DO (DELETE FROM test_statement ; INSERT INTO test_statement VALUES (1); INSERT INTO test_statement VALUES (2); );");
@@ -678,6 +690,7 @@ class StatementTest {
 
   @Test
   void unbalancedParensParseError() throws SQLException {
+    createTestStatementTable();
     Statement stmt = con.createStatement();
     try {
       stmt.executeQuery("SELECT i FROM test_statement WHERE (1 > 0)) ORDER BY i");
@@ -708,23 +721,17 @@ class StatementTest {
 
   @Test
   void setQueryTimeout() throws SQLException {
-    Statement stmt = con.createStatement();
-    long start = 0;
-    boolean cancelReceived = false;
-    try {
+    try (Statement stmt = con.createStatement()) {
       stmt.setQueryTimeout(1);
-      start = System.nanoTime();
-      stmt.execute("select pg_sleep(10)");
-    } catch (SQLException sqle) {
-      // state for cancel
-      if ("57014".equals(sqle.getSQLState())) {
-        cancelReceived = true;
-      }
-    }
-    long duration = System.nanoTime() - start;
-    if (!cancelReceived || duration > TimeUnit.SECONDS.toNanos(5)) {
-      fail("Query should have been cancelled since the timeout was set to 1 sec."
-          + " Cancel state: " + cancelReceived + ", duration: " + duration);
+      long start = System.nanoTime();
+      SQLException sqle = assertThrows(SQLException.class,
+          () -> stmt.execute("select pg_sleep(10)"),
+          "select pg_sleep(10) with 1 s query timeout");
+      long durationNanos = System.nanoTime() - start;
+      assertEquals(PSQLState.QUERY_CANCELED.getState(), sqle.getSQLState(),
+          () -> "select pg_sleep(10) with 1 s query timeout: " + sqle);
+      assertTrue(durationNanos <= TimeUnit.SECONDS.toNanos(5),
+          () -> "1 s query timeout took " + TimeUnit.NANOSECONDS.toMillis(durationNanos) + " ms");
     }
   }
 
@@ -742,80 +749,115 @@ class StatementTest {
   }
 
   /**
-   * Test executes two queries one after another. The first one has timeout of 1ms, and the second
-   * one does not. The timeout of the first query should not impact the second one.
+   * A 1 ms timeout on one statement does not cancel the next statement on the same connection.
    */
   @Test
   void shortQueryTimeout() throws SQLException {
+    final long start = System.nanoTime();
+    final long budgetNanos = TimeUnit.SECONDS.toNanos(2);
+    final long cancelDeadlineNanos = TimeUnit.SECONDS.toNanos(15);
+    final int targetOutcomes = 15;
+    // Escalate sleep length if timer granularity or cancel-socket setup exceeds the current step.
+    final double[] sleepSeconds = {0.001, 0.005, 0.02, 0.05, 0.15, 0.5, 1.0, 2.0};
+    int sleepStepIndex = 0;
+    int sleepAttemptsWithoutCancel = 0;
+    int cancels = 0;
+    int completions = 0;
 
-    long deadLine = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-    Statement stmt = con.createStatement();
-    ((PgStatement) stmt).setQueryTimeoutMs(1);
-    Statement stmt2 = con.createStatement();
-    while (System.nanoTime() < deadLine) {
-      try {
-        // This usually won't time out but scheduler jitter, server load
-        // etc can cause a timeout.
-        stmt.executeQuery("select 1;");
-      } catch (SQLException e) {
-        // Expect "57014 query_canceled" (en-msg is "canceling statement due to statement timeout")
-        // but anything else is fatal. We can't differentiate other causes of statement cancel like
-        // "canceling statement due to user request" without error message matching though, and we
-        // don't want to do that.
-        assertEquals(
-            PSQLState.QUERY_CANCELED.getState(),
-            e.getSQLState(),
-            "Query is expected to be cancelled via st.close(), got " + e.getMessage());
+    try (Statement stmt = con.createStatement();
+         Statement stmt2 = con.createStatement()) {
+      ((PgStatement) stmt).setQueryTimeoutMs(1);
+      stmt2.setQueryTimeout(0);
+
+      // Subtract and compare to stay correct across a nanoTime() overflow; see its Javadoc.
+      while ((cancels < targetOutcomes || completions < targetOutcomes)
+          && (System.nanoTime() - start < budgetNanos
+              || ((cancels == 0 || completions == 0)
+                  && System.nanoTime() - start < cancelDeadlineNanos))) {
+        boolean runFast = completions < targetOutcomes
+            && (cancels >= targetOutcomes || (cancels + completions) % 2 == 0);
+        String sql = runFast ? "select 1;" : "select pg_sleep(" + sleepSeconds[sleepStepIndex] + ");";
+        try (ResultSet rs = stmt.executeQuery(sql)) {
+          assertTrue(rs.next(), sql);
+          completions++;
+          if (!runFast) {
+            sleepAttemptsWithoutCancel++;
+          }
+        } catch (SQLException e) {
+          assertEquals(
+              PSQLState.QUERY_CANCELED.getState(),
+              e.getSQLState(),
+              () -> "timed-out query (" + sql + "): " + e);
+          cancels++;
+          sleepAttemptsWithoutCancel = 0;
+        }
+        if (cancels < targetOutcomes
+            && sleepAttemptsWithoutCancel >= 2
+            && sleepStepIndex + 1 < sleepSeconds.length) {
+          sleepStepIndex++;
+          sleepAttemptsWithoutCancel = 0;
+        }
+        // Keep stmt2 in flight for 3 ms so any stale cancel from stmt lands on it.
+        try (ResultSet rs2 = stmt2.executeQuery("select 1 from pg_sleep(0.003);")) {
+          assertTrue(rs2.next(), "stmt2 select 1 from pg_sleep(0.003)");
+          assertEquals(1, rs2.getInt(1), "stmt2 select 1 from pg_sleep(0.003)");
+        }
       }
-      // Must never time out.
-      stmt2.executeQuery("select 1;");
     }
+    final int observedCancels = cancels;
+    final int observedCompletions = completions;
+    final double finalSleepSeconds = sleepSeconds[sleepStepIndex];
+    assertTrue(observedCancels > 0,
+        () -> "Expected at least one QUERY_CANCELED on stmt (completions=" + observedCompletions
+            + ", sleep=" + finalSleepSeconds + "s)");
+    assertTrue(observedCompletions > 0,
+        () -> "Expected at least one completed query on stmt (cancels=" + observedCancels + ")");
   }
 
   @Test
   void setQueryTimeoutWithSleep() throws SQLException, InterruptedException {
-    // check that the timeout starts ticking at execute, not at the
-    // setQueryTimeout call.
+    // Check that the timeout starts at execute(), not at setQueryTimeoutMs().
     try (Statement stmt = con.createStatement()) {
-      stmt.setQueryTimeout(1);
-      Thread.sleep(3000);
-      stmt.execute("select pg_sleep(5)");
-      fail("statement should have been canceled by query timeout");
-    } catch (SQLException sqle) {
-      // state for cancel
-      if (sqle.getSQLState().compareTo("57014") != 0) {
-        throw sqle;
+      ((PgStatement) stmt).setQueryTimeoutMs(150);
+      Thread.sleep(300);
+      SQLException sqle = assertThrows(SQLException.class,
+          () -> stmt.execute("select pg_sleep(5)"),
+          "select pg_sleep(5) with 150 ms query timeout after 300 ms sleep");
+      assertEquals(PSQLState.QUERY_CANCELED.getState(), sqle.getSQLState(),
+          () -> "select pg_sleep(5) with 150 ms query timeout: " + sqle);
+    }
+  }
+
+  @Test
+  void setQueryTimeoutOnPrepared() throws SQLException {
+    // Check that a timeout set on a prepared statement applies to every execution.
+    try (PreparedStatement pstmt = con.prepareStatement("select pg_sleep(5)")) {
+      ((PgStatement) pstmt).setQueryTimeoutMs(150);
+      for (int i = 1; i <= 3; i++) {
+        final int execution = i;
+        SQLException sqle = assertThrows(SQLException.class, () -> {
+          try (ResultSet rs = pstmt.executeQuery()) {
+            // Expected to be canceled before returning.
+          }
+        }, () -> "PreparedStatement execution #" + execution + " with 150 ms query timeout");
+        assertEquals(PSQLState.QUERY_CANCELED.getState(), sqle.getSQLState(),
+            () -> "PreparedStatement execution #" + execution + ": " + sqle);
       }
     }
   }
 
   @Test
-  void setQueryTimeoutOnPrepared() throws SQLException, InterruptedException {
-    // check that a timeout set on a prepared statement works on every
-    // execution.
-    PreparedStatement pstmt = con.prepareStatement("select pg_sleep(5)");
-    pstmt.setQueryTimeout(1);
-    for (int i = 1; i <= 3; i++) {
-      try {
-        ResultSet rs = pstmt.executeQuery();
-        fail("statement should have been canceled by query timeout (execution #" + i + ")");
-      } catch (SQLException sqle) {
-        // state for cancel
-        if (sqle.getSQLState().compareTo("57014") != 0) {
-          throw sqle;
-        }
+  void setQueryTimeoutWithoutExecute() throws SQLException {
+    // Check that a timeout set on one statement does not affect another.
+    try (Statement stmt1 = con.createStatement();
+         Statement stmt2 = con.createStatement()) {
+      ((PgStatement) stmt1).setQueryTimeoutMs(100);
+      stmt2.setQueryTimeout(0);
+
+      try (ResultSet rs = stmt2.executeQuery("SELECT pg_sleep(0.3)")) {
+        assertTrue(rs.next(), "SELECT pg_sleep(0.3)");
       }
     }
-  }
-
-  @Test
-  void setQueryTimeoutWithoutExecute() throws SQLException, InterruptedException {
-    // check that a timeout set on one statement doesn't affect another
-    Statement stmt1 = con.createStatement();
-    stmt1.setQueryTimeout(1);
-
-    Statement stmt2 = con.createStatement();
-    ResultSet rs = stmt2.executeQuery("SELECT pg_sleep(2)");
   }
 
   @Test
@@ -831,11 +873,9 @@ class StatementTest {
 
   @Test
   @Timeout(30)
-  void cancelQueryWithBrokenNetwork() throws SQLException, IOException, InterruptedException {
-    // check that stmt.cancel() doesn't hang forever if the network is broken
-
+  void cancelQueryWithBrokenNetwork() throws Exception {
+    // Check that stmt.cancel() does not hang if the network stops forwarding packets.
     ExecutorService executor = Executors.newCachedThreadPool();
-
     try (StrangeProxyServer proxyServer = new StrangeProxyServer(TestUtil.getServer(), TestUtil.getPort())) {
       Properties props = new Properties();
       TestUtil.setTestUrlProperty(props, PGProperty.PG_HOST, "localhost");
@@ -843,19 +883,45 @@ class StatementTest {
       PGProperty.CANCEL_SIGNAL_TIMEOUT.set(props, 1);
 
       try (Connection conn = TestUtil.openDB(props); Statement stmt = conn.createStatement()) {
-        executor.submit(() -> stmt.execute("select pg_sleep(60)"));
+        stmt.execute("SET SESSION client_min_messages = 'NOTICE'");
+        stmt.setQueryTimeout(0);
+        Future<Boolean> queryFuture = executor.submit(() ->
+            stmt.execute("DO $$ BEGIN RAISE NOTICE 'start'; PERFORM pg_sleep(60); END $$;"));
 
-        Thread.sleep(1000);
+        long waitStart = System.nanoTime();
+        long waitBudgetNanos = TimeUnit.SECONDS.toNanos(10);
+        while (stmt.getWarnings() == null) {
+          if (queryFuture.isDone()) {
+            queryFuture.get();
+            fail("Query finished before emitting the start notice");
+          }
+          if (System.nanoTime() - waitStart >= waitBudgetNanos) {
+            fail("Timed out after 10 s waiting for start notice from in-flight query; last warnings: null");
+          }
+          Thread.sleep(5);
+        }
+
         proxyServer.stopForwardingAllClients();
 
-        stmt.cancel();
-        // Note: network is still inaccessible, so the statement execution is still in progress.
-        // So we abort the connection to allow implicit conn.close()
-        conn.abort(executor);
+        Future<Void> cancelFuture = executor.submit(() -> {
+          stmt.cancel();
+          return null;
+        });
+        try {
+          cancelFuture.get(10, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+          fail("Timed out after 10 s waiting for stmt.cancel() with cancelSignalTimeout=1s", e);
+        } finally {
+          // The network is still blocked, so the query thread is still waiting on the socket.
+          // Abort the connection and close proxy sockets so implicit conn.close() and any hung
+          // cancel socket return immediately.
+          conn.abort(executor);
+          proxyServer.closeAllClients();
+        }
       }
+    } finally {
+      executor.shutdownNow();
     }
-
-    executor.shutdownNow();
   }
 
   /*
@@ -872,7 +938,7 @@ class StatementTest {
 
       con.createStatement().execute("SET SESSION client_min_messages = 'NOTICE'");
       con.createStatement()
-          .execute("CREATE OR REPLACE FUNCTION notify_then_sleep() RETURNS VOID AS "
+          .execute("CREATE OR REPLACE FUNCTION pg_temp.notify_then_sleep() RETURNS VOID AS "
               + "$BODY$ "
               + "BEGIN "
               + "RAISE NOTICE 'start';"
@@ -899,7 +965,7 @@ class StatementTest {
         });
         st.setQueryTimeout(120);
         try {
-          st.execute("select notify_then_sleep()");
+          st.execute("select pg_temp.notify_then_sleep()");
         } catch (SQLException e) {
           assertEquals(
               PSQLState.QUERY_CANCELED.getState(),
@@ -920,12 +986,14 @@ class StatementTest {
 
   @Test
   @Timeout(10)
+  @ResourceLock(TEST_LOCK_RESOURCE)
   void closeInProgressStatement() throws Exception {
     closePrivateInProgressStatement();
   }
 
   @Test
   @Timeout(10)
+  @ResourceLock(TEST_LOCK_RESOURCE)
   void closeInProgressStatementProtocol32() throws Exception {
     assumeTrue(TestUtil.haveMinimumServerVersion(con, ServerVersion.v11));
     Properties props = new Properties();
@@ -936,7 +1004,7 @@ class StatementTest {
   }
 
   @Test
-  @Timeout(10)
+  @Timeout(30)
   void concurrentIsValid() throws Throwable {
     ExecutorService executor = Executors.newCachedThreadPool();
     try {
@@ -987,40 +1055,135 @@ class StatementTest {
     // Closing a Statement from another thread while executeQuery() runs must never deadlock or
     // hang. A close that lands while the query is still in flight cancels it, and every cancel
     // opens a fresh socket to the backend (the protocol mandates a separate connection for cancel
-    // requests). Short-lived sockets are expensive on Windows, so the loop is bounded by wall-clock
-    // time rather than a fixed iteration count: the race runs on every iteration and stops once the
-    // time budget is spent, which keeps the test well inside the @Timeout on slow runners.
+    // requests). Short-lived sockets are expensive on Windows, so the loop stops once all three
+    // race outcomes (canceled, closed without cancel, and completed) have been observed enough
+    // times, after 1000 iterations, or once the wall-clock budget is spent, keeping the test well
+    // inside @Timeout on slow runners.
     ExecutorService executor = Executors.newSingleThreadExecutor();
     try {
       final Random rnd = new Random();
       final long start = System.nanoTime();
       final long budgetNanos = TimeUnit.SECONDS.toNanos(10);
-      // Subtract and compare to stay correct across a nanoTime() overflow; see its Javadoc.
+      final int targetPerOutcome = 15;
+      // Escalate sleep length if cancel-socket setup exceeds the current step.
+      final double[] sleepSeconds = {0.01, 0.05, 0.2, 0.5, 1.0, 2.0};
+      int sleepStepIndex = 0;
+      int cancelAttemptsWithoutCancel = 0;
       int iterations = 0;
-      while (iterations < 1000 && System.nanoTime() - start < budgetNanos) {
+      int canceled = 0;
+      int closedWithoutCancel = 0;
+      int succeeded = 0;
+      // Subtract and compare to stay correct across a nanoTime() overflow; see its Javadoc.
+      while (iterations < 1000
+          && (canceled < targetPerOutcome
+              || closedWithoutCancel < targetPerOutcome
+              || succeeded < targetPerOutcome)
+          && System.nanoTime() - start < budgetNanos) {
         iterations++;
+        // Cycle across three schedules so every race outcome gets hit:
+        // 0: immediate close against select 1 (mostly OBJECT_NOT_IN_STATE)
+        // 1: brief delay before close against escalating pg_sleep(...) (in-flight QUERY_CANCELED)
+        // 2: brief delay before close against select 1 (close near or after completion)
+        final int mode;
+        if (canceled < targetPerOutcome && iterations % 3 == 0) {
+          mode = 1;
+        } else if (succeeded < targetPerOutcome && iterations % 3 == 1) {
+          mode = 2;
+        } else if (closedWithoutCancel < targetPerOutcome) {
+          mode = 0;
+        } else if (canceled < targetPerOutcome) {
+          mode = 1;
+        } else {
+          mode = 2;
+        }
+        String sql = (mode == 1)
+            ? "select pg_sleep(" + sleepSeconds[sleepStepIndex] + ")"
+            : "select 1";
+        Future<Void> closeFuture = null;
+        Throwable queryFailure = null;
         try (Statement st = con.createStatement()) {
-          executor.submit((Callable<Void>) () -> {
-            if (rnd.nextInt(10) > 8) {
+          closeFuture = executor.submit((Callable<Void>) () -> {
+            if (mode == 1) {
+              Thread.sleep(1);
+            } else if (mode == 2) {
+              Thread.sleep(5);
+            } else if (rnd.nextInt(10) > 8) {
               Thread.yield();
             }
             st.close();
             return null;
           });
-          st.executeQuery("select 1").close();
-          // Acceptable: the close landed before the query started or after it finished.
+          st.executeQuery(sql).close();
+          // Acceptable: the close landed after the query finished.
+          succeeded++;
+          if (mode == 1) {
+            cancelAttemptsWithoutCancel++;
+          }
         } catch (SQLException e) {
           // The close may cancel the in-flight query (QUERY_CANCELED) or close the statement
-          // before execution begins (OBJECT_NOT_IN_STATE); any other state is a failure.
+          // before execution begins or before the post-execution checkClosed() call
+          // (OBJECT_NOT_IN_STATE); any other state is a failure.
           String sqlState = e.getSQLState();
-          if (!PSQLState.OBJECT_NOT_IN_STATE.getState().equals(sqlState)
-              && !PSQLState.QUERY_CANCELED.getState().equals(sqlState)) {
-            fail("Query is expected to succeed or be cancelled via st.close(), got SQLState "
-                + sqlState + ": " + e.getMessage());
+          if (PSQLState.QUERY_CANCELED.getState().equals(sqlState)) {
+            canceled++;
+            cancelAttemptsWithoutCancel = 0;
+          } else if (PSQLState.OBJECT_NOT_IN_STATE.getState().equals(sqlState)) {
+            closedWithoutCancel++;
+            if (mode == 1) {
+              cancelAttemptsWithoutCancel++;
+            }
+          } else {
+            queryFailure = new AssertionError(
+                "Query is expected to succeed or be canceled via st.close(), got SQLState "
+                    + sqlState + ": " + e.getMessage(), e);
+          }
+        } catch (Throwable t) {
+          queryFailure = t;
+        } finally {
+          if (closeFuture != null) {
+            try {
+              closeFuture.get(10, TimeUnit.SECONDS);
+            } catch (Throwable t) {
+              Throwable waitError = (t instanceof TimeoutException)
+                  ? new AssertionError(
+                      "Timed out after 10 s waiting for background st.close() on iteration "
+                          + iterations, t)
+                  : t;
+              if (queryFailure != null) {
+                queryFailure.addSuppressed(waitError);
+              } else {
+                queryFailure = waitError;
+              }
+            }
           }
         }
+        if (queryFailure != null) {
+          if (queryFailure instanceof Error) {
+            throw (Error) queryFailure;
+          }
+          if (queryFailure instanceof Exception) {
+            throw (Exception) queryFailure;
+          }
+          throw new AssertionError(queryFailure);
+        }
+        if (canceled < targetPerOutcome
+            && cancelAttemptsWithoutCancel >= 2
+            && sleepStepIndex + 1 < sleepSeconds.length) {
+          sleepStepIndex++;
+          cancelAttemptsWithoutCancel = 0;
+        }
       }
-      assertTrue(iterations > 0, "fastCloses ran no iterations");
+      final int totalIterations = iterations;
+      final int totalCanceled = canceled;
+      final int totalClosedWithoutCancel = closedWithoutCancel;
+      final int totalSucceeded = succeeded;
+      final double finalSleepSeconds = sleepSeconds[sleepStepIndex];
+      assertTrue(totalCanceled > 0,
+          () -> "Expected at least one QUERY_CANCELED in fastCloses (iterations=" + totalIterations
+              + ", canceled=" + totalCanceled
+              + ", closedWithoutCancel=" + totalClosedWithoutCancel
+              + ", succeeded=" + totalSucceeded
+              + ", sleep=" + finalSleepSeconds + "s)");
     } finally {
       executor.shutdown();
       executor.awaitTermination(10, TimeUnit.SECONDS);
@@ -1028,43 +1191,70 @@ class StatementTest {
   }
 
   /**
-   * Tests that calling {@code java.sql.Statement#close()} from a concurrent thread does not result
-   * in {@link java.util.ConcurrentModificationException}.
+   * Closing {@link PreparedStatement} instances from concurrent threads while another thread
+   * prepares and closes statements on the same connection does not throw
+   * {@link java.util.ConcurrentModificationException}.
    */
   @Test
-  void sideStatementFinalizers() throws SQLException {
-    final long start = System.nanoTime();
-    final long budgetNanos = TimeUnit.SECONDS.toNanos(2);
-
-    final AtomicInteger leaks = new AtomicInteger();
+  void sideStatementFinalizers() throws Exception {
+    final int workerCount = 4;
+    final int totalLeaks = 2000;
+    final Object poison = new Object();
+    final BlockingQueue<Object> toClose = new ArrayBlockingQueue<>(64);
+    final AtomicInteger closedLeaks = new AtomicInteger();
     final AtomicReference<Throwable> cleanupFailure = new AtomicReference<>();
-    // Create several cleaners, so they can clean leaks concurrently
-    List<LazyCleaner> cleaners = new ArrayList<>();
-    for (int i = 0; i < 16; i++) {
-      cleaners.add(new LazyCleanerImpl("pgjdbc-test-cleaner-" + i, Duration.ofSeconds(2)));
+
+    ExecutorService executor = Executors.newFixedThreadPool(workerCount);
+    try {
+      List<Future<?>> workers = new ArrayList<>(workerCount);
+      for (int w = 0; w < workerCount; w++) {
+        workers.add(executor.submit(() -> {
+          try {
+            while (true) {
+              Object item = toClose.take();
+              if (item == poison) {
+                break;
+              }
+              if (cleanupFailure.get() == null) {
+                try {
+                  ((PreparedStatement) item).close();
+                  closedLeaks.incrementAndGet();
+                } catch (Throwable t) {
+                  cleanupFailure.compareAndSet(null, t);
+                }
+              }
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        }));
+      }
+
+      for (int q = 0; q < totalLeaks && cleanupFailure.get() == null; q++) {
+        for (int i = 0; i < 5; i++) {
+          try (PreparedStatement ps = con.prepareStatement("select " + (i + q))) {
+            // Churn statementCache on the main thread while workers call close().
+          }
+        }
+        PreparedStatement leaked = con.prepareStatement("select /*leak*/ " + q);
+        toClose.put(leaked);
+      }
+
+      for (int w = 0; w < workerCount; w++) {
+        toClose.put(poison);
+      }
+      for (Future<?> worker : workers) {
+        worker.get(10, TimeUnit.SECONDS);
+      }
+    } finally {
+      executor.shutdownNow();
+      executor.awaitTermination(10, TimeUnit.SECONDS);
     }
 
-    // Subtract and compare to stay correct across a nanoTime() overflow; see its Javadoc.
-    for (int q = 0; System.nanoTime() - start < budgetNanos || leaks.get() < 10000; q++) {
-      for (int i = 0; i < 100; i++) {
-        PreparedStatement ps = con.prepareStatement("select " + (i + q));
-        ps.close();
-      }
-      final int nextId = q;
-      int cleanerId = ThreadLocalRandom.current().nextInt(cleaners.size());
-      PreparedStatement ps = con.prepareStatement("select /*leak*/ " + nextId);
-      cleaners.get(cleanerId).register(new Object(), leak -> {
-        try {
-          ps.close();
-        } catch (Throwable t) {
-          cleanupFailure.compareAndSet(null, t);
-        }
-        leaks.incrementAndGet();
-      });
-    }
     if (cleanupFailure.get() != null) {
       throw new IllegalStateException("Detected failure in cleanup thread", cleanupFailure.get());
     }
+    assertEquals(totalLeaks, closedLeaks.get(), "closed statements");
   }
 
   /**

@@ -14,11 +14,13 @@ import org.postgresql.util.HostSpec;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 /**
  * @author Joe Kutner on 10/19/17.
  *         Twitter: @codefinger
  */
+@Isolated("Sets socksProxy system properties")
 class HostSpecTest {
 
   @AfterEach

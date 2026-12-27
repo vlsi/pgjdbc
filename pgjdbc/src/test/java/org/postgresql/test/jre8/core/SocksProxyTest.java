@@ -11,6 +11,7 @@ import org.postgresql.test.TestUtil;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -19,6 +20,7 @@ import java.sql.DriverManager;
  * @author Joe Kutner on 10/9/17.
  *         Twitter: @codefinger
  */
+@Isolated("Sets socksProxy system properties")
 class SocksProxyTest {
 
   @AfterEach
