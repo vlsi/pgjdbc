@@ -5,14 +5,18 @@
 
 package org.postgresql.jdbc;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.junit.jupiter.params.provider.Arguments.argumentSet;
 
 import org.postgresql.PGConnection;
 import org.postgresql.core.ServerVersion;
+import org.postgresql.largeobject.BlobInputStream;
+import org.postgresql.largeobject.BlobOutputStream;
 import org.postgresql.largeobject.LargeObject;
 import org.postgresql.largeobject.LargeObjectManager;
 import org.postgresql.test.TestUtil;
@@ -20,19 +24,23 @@ import org.postgresql.test.util.StrangeInputStream;
 import org.postgresql.test.util.StrangeOutputStream;
 import org.postgresql.util.PSQLException;
 import org.postgresql.util.PSQLState;
+import org.postgresql.util.internal.Throwables;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.security.MessageDigest;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Random;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 class LargeObjectManagerTest {
 
@@ -77,106 +85,130 @@ class LargeObjectManagerTest {
     }
   }
 
-  /**
-   * Writes data into a large object and reads it back.
-   * The verifications are:
-   *  1) input size should match the output size
-   *  2) input checksum should match the output checksum
-   */
-  @Test
-  void objectWriteThenRead() throws Throwable {
+  static Stream<Arguments> writeThenReadCases() {
+    return Stream.of(
+        argumentSet("empty payload", 0, 0, 0),
+        argumentSet("small buffered payload (1024 bytes)", 1024, 1024, 0),
+        argumentSet("multi-chunk payload crossing initial read buffer (70 KiB)", 70 * 1024, 70 * 1024, 0),
+        argumentSet("direct write with offset and unaligned tail (600 KiB + 123)",
+            600 * 1024 + 123, 600 * 1024 + 123, 19),
+        argumentSet("gathering write with unaligned tail (600 KiB + 123)",
+            600 * 1024 + 123, 1000, 19));
+  }
+
+  @ParameterizedTest
+  @MethodSource("writeThenReadCases")
+  void objectWriteThenReadRoundTrips(int totalLength, int firstChunkLength, int writeOffset)
+      throws SQLException, IOException {
+    byte[] expected = new byte[totalLength];
+    for (int i = 0; i < totalLength; i++) {
+      expected[i] = (byte) (i * 31 + (i >>> 8) * 7 + (i >>> 16) * 13 + (i >>> 24) * 19 + 17);
+    }
+    byte[] source = new byte[writeOffset + totalLength + writeOffset];
+    Arrays.fill(source, (byte) 0xA5);
+    System.arraycopy(expected, 0, source, writeOffset, totalLength);
+
     try (PgConnection con = (PgConnection) TestUtil.openDB()) {
-      // LO is not supported in auto-commit mode
+      // Leave the transaction uncommitted so closing the connection rolls back the large object
+      // without risking a cleanup failure in finally that would mask an assertion or server error.
       con.setAutoCommit(false);
       LargeObjectManager lom = con.unwrap(PGConnection.class).getLargeObjectAPI();
-      MessageDigest md = MessageDigest.getInstance("SHA-256");
-      long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
-      for (int i = 0; i < 100000 && System.currentTimeMillis() < deadline; i++) {
-        long seed = ThreadLocalRandom.current().nextLong();
-        objectWriteThenRead(lom, seed, md);
-        // Creating too many large objects in a single transaction might lead to "ERROR: out of shared memory"
-        if (i % 1000 == 0) {
-          con.commit();
+      long loId = lom.createLO();
+      try (LargeObject lo = lom.open(loId)) {
+        // Do not close the stream before reading: BlobOutputStream.close() closes the LargeObject.
+        OutputStream os = lo.getOutputStream();
+        if (firstChunkLength > 0) {
+          os.write(source, writeOffset, firstChunkLength);
         }
+        if (totalLength > firstChunkLength) {
+          os.write(source, writeOffset + firstChunkLength, totalLength - firstChunkLength);
+        }
+        os.flush();
+
+        assertEquals(totalLength, lo.tell(), "LargeObject position after flush");
+
+        lo.seek(0);
+        byte[] actual = readFully(lo.getInputStream(), totalLength);
+        assertArrayEquals(expected, actual, "bytes read back from large object");
       }
     }
   }
 
-  private final byte[][] buffers = new byte[][]{new byte[1024], new byte[8192], new byte[128 * 1024]};
-
-  private void objectWriteThenRead(LargeObjectManager lom, long seed, MessageDigest md) throws SQLException, IOException {
-    long loId = lom.createLO();
-    try (LargeObject lo = lom.open(loId)) {
-      Random rnd = new Random(seed);
-      int expectedLength = rnd.nextInt(1000000);
-      // Write data to the stream
-      // We do not use try-with-resources as closing the output stream would close the large object
-      OutputStream os = lo.getOutputStream();
-      {
-        byte[] buf = new byte[Math.min(256 * 1024, expectedLength)];
-        // Do not use try-with-resources to avoid closing the large object
-        StrangeOutputStream fs = new StrangeOutputStream(os, rnd.nextLong(), 0.1);
-        {
-          int len = expectedLength;
-          while (len > 0) {
-            int writeSize = Math.min(buf.length, len);
-            rnd.nextBytes(buf);
-            md.update(buf, 0, writeSize);
-            fs.write(buf, 0, writeSize);
-            len -= writeSize;
-          }
-          fs.flush();
-        }
+  @Test
+  void fragmentedStreamRoundTripsAgainstServer() throws Throwable {
+    int streamBufferSize = 16 * 1024;
+    try (PgConnection con = (PgConnection) TestUtil.openDB()) {
+      con.setAutoCommit(false);
+      LargeObjectManager lom = con.unwrap(PGConnection.class).getLargeObjectAPI();
+      for (int i = 0; i < 5; i++) {
+        long seed = ThreadLocalRandom.current().nextLong();
+        fragmentedRoundTrip(lom, seed, streamBufferSize);
       }
-      // Verify the size of the resulting blob
-      assertEquals(expectedLength, lo.tell(), "Lob position after writing the data");
+    }
+  }
 
-      // Rewing the position to the beginning
-      // Ideally, .getInputStream should start reading from the beginning, however, it is not the
-      // case yet
-      lo.seek(0);
+  private void fragmentedRoundTrip(LargeObjectManager lom, long seed, int streamBufferSize)
+      throws SQLException, IOException {
+    try {
+      long loId = lom.createLO();
+      try (LargeObject lo = lom.open(loId)) {
+        Random rnd = new Random(seed);
+        int expectedLength = rnd.nextInt(streamBufferSize * 5 + 129);
+        byte[] expected = new byte[expectedLength];
+        rnd.nextBytes(expected);
 
-      // Read out the data and verify its contents
-      byte[] expectedChecksum = md.digest();
-      md.reset();
-      int actualLength = 0;
-      // Do not use try-with-resources to avoid closing the large object
-      InputStream is = lo.getInputStream();
-      {
-        try (StrangeInputStream fs = new StrangeInputStream(rnd.nextLong(), is)) {
+        // Do not close the stream before reading: BlobOutputStream.close() closes the LargeObject.
+        OutputStream os = new BlobOutputStream(lo, streamBufferSize);
+        StrangeOutputStream strangeOut = new StrangeOutputStream(os, rnd.nextLong(), 0.1);
+        int offset = 0;
+        while (offset < expectedLength) {
+          int chunk = Math.min(expectedLength - offset, rnd.nextInt(streamBufferSize * 3) + 1);
+          strangeOut.write(expected, offset, chunk);
+          offset += chunk;
+        }
+        strangeOut.flush();
+
+        assertEquals(expectedLength, lo.tell(), "LargeObject position after writing seed=" + seed);
+
+        lo.seek(0);
+
+        ByteArrayOutputStream actual = new ByteArrayOutputStream(expectedLength);
+        byte[][] readBuffers = new byte[][]{new byte[1024], new byte[8192], new byte[32 * 1024]};
+        try (StrangeInputStream strangeIn =
+            new StrangeInputStream(rnd.nextLong(), new BlobInputStream(lo, streamBufferSize))) {
           while (true) {
-            int bufferIndex = rnd.nextInt(buffers.length);
-            byte[] buf = buffers[bufferIndex];
-            int read = fs.read(buf);
+            byte[] buf = readBuffers[rnd.nextInt(readBuffers.length)];
+            int read = strangeIn.read(buf);
             if (read == -1) {
               break;
             }
-            actualLength += read;
-            md.update(buf, 0, read);
+            actual.write(buf, 0, read);
           }
         }
-        byte[] actualChecksum = md.digest();
-        if (!Arrays.equals(expectedChecksum, actualChecksum)) {
-          fail("Checksum of the input and output streams mismatch."
-              + " Input actualLength: " + expectedLength
-              + ", output actualLength: " + actualLength
-              + ", test seed: " + seed
-              + ", large object id: " + loId
-          );
-        }
+
+        assertArrayEquals(expected, actual.toByteArray(),
+            () -> "bytes mismatch for length=" + expectedLength + ", seed=" + seed + ", loId=" + loId);
       }
+      lom.delete(loId);
     } catch (Throwable t) {
-      String message = "Test seed is " + seed;
-      t.addSuppressed(new Throwable(message) {
+      Throwables.addSuppressed(t, new Throwable("Test seed is " + seed) {
         @Override
         public Throwable fillInStackTrace() {
           return this;
         }
       });
       throw t;
-    } finally {
-      lom.delete(loId);
     }
+  }
+
+  private static byte[] readFully(InputStream in, int expectedLength) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(expectedLength);
+    byte[] buf = new byte[8192];
+    int n;
+    while ((n = in.read(buf)) != -1) {
+      out.write(buf, 0, n);
+    }
+    return out.toByteArray();
   }
 
   /**
