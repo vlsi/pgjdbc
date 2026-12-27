@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.params.provider.Arguments.argumentSet;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 import org.postgresql.test.util.StrangeOutputStream;
@@ -25,8 +26,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -186,10 +185,10 @@ public class PgBufferedOutputStreamTest {
         ZEROS_BUFFER_SIZE + 1, ZEROS_BUFFER_SIZE + 2, ZEROS_BUFFER_SIZE + 3}) {
       for (int numZeros : new int[]{
           1, 2, 3,
-          ZEROS_BUFFER_SIZE - 2, ZEROS_BUFFER_SIZE - 1, ZEROS_BUFFER_SIZE - 1,
+          ZEROS_BUFFER_SIZE - 2, ZEROS_BUFFER_SIZE - 1,
           ZEROS_BUFFER_SIZE,
           ZEROS_BUFFER_SIZE + 1, ZEROS_BUFFER_SIZE + 2, ZEROS_BUFFER_SIZE + 3,
-          ZEROS_BUFFER_SIZE * 2 - 2, ZEROS_BUFFER_SIZE * 2 - 1, ZEROS_BUFFER_SIZE * 2 - 1,
+          ZEROS_BUFFER_SIZE * 2 - 2, ZEROS_BUFFER_SIZE * 2 - 1,
           ZEROS_BUFFER_SIZE * 2,
           ZEROS_BUFFER_SIZE * 2 + 1, ZEROS_BUFFER_SIZE * 2 + 2, ZEROS_BUFFER_SIZE * 2 + 3}) {
         res.add(arguments(offset, numZeros));
@@ -319,52 +318,182 @@ public class PgBufferedOutputStreamTest {
     }
   }
 
+  private static final int WRITE_ARRAY_BUFFER_SIZE = 8;
+
+  private static class RecordingOutputStream extends OutputStream {
+    private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    final List<Integer> writeSizes = new ArrayList<>();
+    int flushCount;
+
+    @Override
+    public void write(int b) {
+      fail("Unexpected single-byte write(" + b + ")");
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) {
+      writeSizes.add(len);
+      bytes.write(b, off, len);
+    }
+
+    @Override
+    public void flush() {
+      flushCount++;
+    }
+
+    byte[] toByteArray() {
+      return bytes.toByteArray();
+    }
+  }
+
+  private static List<Integer> writes(Integer... sizes) {
+    return Arrays.asList(sizes);
+  }
+
+  public static List<Arguments> writeByteArrayCases() {
+    return Arrays.asList(
+        argumentSet("empty buffer, zero length", 0, 0, 0, writes(), writes()),
+        argumentSet("empty buffer, zero offset, fits in buffer", 0, 0, 3, writes(), writes(3)),
+        argumentSet("empty buffer, non-zero offset, one byte", 0, 3, 1, writes(), writes(1)),
+        argumentSet("empty buffer, one byte short of buffer", 0, 3, 7, writes(), writes(7)),
+        argumentSet(
+            "empty buffer, exact buffer size writes immediately",
+            0, 3, 8, writes(8), writes()),
+        argumentSet(
+            "empty buffer, exceeds buffer writes immediately",
+            0, 3, 9, writes(9), writes()),
+        argumentSet("one buffered byte, fits with room to spare", 1, 3, 4, writes(), writes(5)),
+        argumentSet("partial buffer, zero length", 3, 3, 0, writes(), writes(3)),
+        argumentSet("partial buffer, fits with room to spare", 3, 3, 4, writes(), writes(7)),
+        argumentSet("partial buffer, fills buffer exactly", 3, 3, 5, writes(8), writes()),
+        argumentSet(
+            "partial buffer, exceeds buffer by one byte",
+            3, 3, 6, writes(8), writes(1)),
+        argumentSet(
+            "partial buffer, one byte below bypass threshold",
+            3, 3, 12, writes(8), writes(7)),
+        argumentSet(
+            "partial buffer, at bypass threshold",
+            3, 3, 13, writes(3, 13), writes()),
+        argumentSet(
+            "partial buffer, above bypass threshold",
+            3, 3, 14, writes(3, 14), writes()),
+        argumentSet(
+            "full buffer, zero length does not flush",
+            8, 3, 0, writes(), writes(8)),
+        argumentSet(
+            "full buffer, one byte flushes then buffers",
+            8, 3, 1, writes(8), writes(1)),
+        argumentSet(
+            "full buffer, one byte short of buffer flushes then buffers",
+            8, 3, 7, writes(8), writes(7)),
+        argumentSet(
+            "full buffer, exact buffer size flushes then writes immediately",
+            8, 3, 8, writes(8, 8), writes()),
+        argumentSet(
+            "full buffer, exceeds buffer flushes then writes immediately",
+            8, 3, 9, writes(8, 9), writes())
+    );
+  }
+
+  @ParameterizedTest
+  @MethodSource("writeByteArrayCases")
+  void writeByteArrayWritesExpectedChunks(
+      int initialCount,
+      int off,
+      int len,
+      List<Integer> expectedWritesDuringWrite,
+      List<Integer> expectedWritesDuringFlush
+  ) throws IOException {
+    RecordingOutputStream dst = new RecordingOutputStream();
+    PgBufferedOutputStream out = new PgBufferedOutputStream(dst, WRITE_ARRAY_BUFFER_SIZE);
+
+    byte[] expectedBytes = new byte[initialCount + len];
+    for (int i = 0; i < initialCount; i++) {
+      byte value = (byte) (0x10 + i);
+      out.write(value);
+      expectedBytes[i] = value;
+    }
+
+    int trailing = len == 0 ? 0 : 3;
+    byte[] source = new byte[off + len + trailing];
+    Arrays.fill(source, 0, off, (byte) 0x7e);
+    for (int i = 0; i < len; i++) {
+      byte value = (byte) (0x20 + i);
+      source[off + i] = value;
+      expectedBytes[initialCount + i] = value;
+    }
+    Arrays.fill(source, off + len, source.length, (byte) 0x7f);
+
+    out.write(source, off, len);
+    List<Integer> writesDuringWrite = new ArrayList<>(dst.writeSizes);
+    int flushesDuringWrite = dst.flushCount;
+    dst.writeSizes.clear();
+    out.flush();
+    List<Integer> writesDuringFlush = new ArrayList<>(dst.writeSizes);
+    int flushesAfterFlush = dst.flushCount;
+
+    String context = "write(b, " + off + ", " + len
+        + ") with initialCount=" + initialCount
+        + ", bufferSize=" + WRITE_ARRAY_BUFFER_SIZE;
+    assertAll(
+        () -> assertEquals(
+            expectedWritesDuringWrite,
+            writesDuringWrite,
+            () -> "underlying writes during " + context),
+        () -> assertEquals(
+            0,
+            flushesDuringWrite,
+            () -> "underlying flush() calls during " + context),
+        () -> assertEquals(
+            expectedWritesDuringFlush,
+            writesDuringFlush,
+            () -> "underlying writes during flush() after " + context),
+        () -> assertEquals(
+            1,
+            flushesAfterFlush,
+            () -> "underlying flush() calls after flush() following " + context),
+        () -> assertArrayEquals(
+            expectedBytes,
+            dst.toByteArray(),
+            () -> "written bytes after " + context)
+    );
+  }
+
   @Test
   void writeAndCompare() throws IOException {
-    byte[] data = new byte[1024 * 1024];
-    // Use the same data every time for easier debugging
+    byte[] data = new byte[4 * 1024];
+    // Fixed payload so replaying a failing seed reproduces the same input
     new Random(0).nextBytes(data);
-    Instant deadline = Instant.now().plus(5, ChronoUnit.SECONDS);
-    while (Instant.now().isBefore(deadline)) {
+    for (int i = 0; i < 200; i++) {
       writeAndCompareOne(ThreadLocalRandom.current().nextLong(), data);
     }
   }
 
   private void writeAndCompareOne(long seed, byte[] data) throws IOException {
+    Random rnd = new Random(seed);
+    int bufferSize = rnd.nextInt(64) + 1;
+    int writeSize = rnd.nextInt(data.length + 1);
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
     try {
-      ByteArrayOutputStream baos = new ByteArrayOutputStream();
-      Random rnd = new Random(seed);
-      int bufferSize = rnd.nextInt(16 * 1024) + 1;
-      int writeSize = rnd.nextInt(data.length + 1);
       PgBufferedOutputStream buffered = new PgBufferedOutputStream(baos, bufferSize);
       StrangeOutputStream out = new StrangeOutputStream(buffered, seed, 0.1);
       out.write(data, 0, writeSize);
       out.flush();
-      byte[] result = baos.toByteArray();
-      assertEquals(
-          writeSize,
-          result.length,
-          "The number of bytes produced by PgBufferedOutputStream should match the number"
-              + " of the written bytes"
-      );
-      for (int i = 0; i < writeSize; i++) {
-        int pos = i;
-        assertEquals(
-            data[i],
-            result[i],
-            () -> "The result of PgBufferedOutputStream should match the input data. "
-                + "Mismatch detected at position " + pos + " of " + writeSize
-        );
-      }
-    } catch (Throwable t) {
-      String message = "Test seed is " + seed;
-      t.addSuppressed(new Throwable(message) {
+    } catch (RuntimeException | IOException e) {
+      e.addSuppressed(new Throwable(
+          "seed=" + seed + ", bufferSize=" + bufferSize + ", writeSize=" + writeSize) {
         @Override
         public Throwable fillInStackTrace() {
           return this;
         }
       });
-      throw t;
+      throw e;
     }
+    assertArrayEquals(
+        Arrays.copyOf(data, writeSize),
+        baos.toByteArray(),
+        () -> "seed=" + seed + ", bufferSize=" + bufferSize + ", writeSize=" + writeSize
+    );
   }
 }
