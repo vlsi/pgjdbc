@@ -64,7 +64,7 @@ public class CannedSocketFactory extends SocketFactory {
     return createSocket();
   }
 
-  static class CannedSocket extends Socket {
+  public static class CannedSocket extends Socket {
     private final InputStream in;
     private final ByteArrayOutputStream written = new ByteArrayOutputStream();
     private int soTimeout;
@@ -73,7 +73,7 @@ public class CannedSocketFactory extends SocketFactory {
     private boolean keepAlive;
     private boolean tcpNoDelay;
 
-    CannedSocket(byte[] script) {
+    public CannedSocket(byte[] script) {
       this.in = new ByteArrayInputStream(script);
     }
 

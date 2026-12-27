@@ -62,6 +62,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
@@ -125,6 +126,16 @@ public class ConnectionFactoryImpl extends ConnectionFactory {
   private static final int AUTH_REQ_SASL_FINAL = 12;
 
   private static final String IN_HOT_STANDBY = "in_hot_standby";
+
+  private final LongSupplier nanoTimeSupplier;
+
+  public ConnectionFactoryImpl() {
+    this(System::nanoTime);
+  }
+
+  ConnectionFactoryImpl(LongSupplier nanoTimeSupplier) {
+    this.nanoTimeSupplier = nanoTimeSupplier;
+  }
 
   private static ISSPIClient createSSPI(PGStream pgStream,
       @Nullable String spnServiceClass,
@@ -192,19 +203,18 @@ public class ConnectionFactoryImpl extends ConnectionFactory {
   }
 
   /**
-   * Computes the remaining connect timeout in milliseconds.
-   * Uses {@link System#nanoTime()} for monotonic elapsed-time measurement.
+   * Computes what remains of the connect timeout for the current host, in milliseconds.
    *
-   * @param connectTimeoutMs the original connect timeout in milliseconds, or 0 for no timeout
-   * @param startNanos the {@link System#nanoTime()} value when the attempt on the current host began
-   * @return remaining time in millis, or 0 if no timeout was set. If the deadline has passed,
-   *         returns 1 (minimum positive timeout) so the attempt fails quickly.
+   * @param connectTimeoutMs the configured connect timeout in milliseconds, or {@code 0} for no timeout
+   * @param startNanos the monotonic nanosecond timestamp when the attempt on the current host began
+   * @return remaining time in milliseconds, {@code 0} when no timeout is configured, or {@code 1}
+   *         when the deadline has passed, because {@code 0} would disable the timeout
    */
-  private static int remainingConnectTimeout(int connectTimeoutMs, long startNanos) {
+  private int remainingConnectTimeout(int connectTimeoutMs, long startNanos) {
     if (connectTimeoutMs == 0) {
       return 0;
     }
-    long elapsedNanos = System.nanoTime() - startNanos;
+    long elapsedNanos = nanoTimeSupplier.getAsLong() - startNanos;
     long elapsedMs = TimeUnit.NANOSECONDS.toMillis(elapsedNanos);
     long remaining = connectTimeoutMs - elapsedMs;
     return remaining <= 0 ? 1 : (int) Math.min(remaining, Integer.MAX_VALUE);
@@ -381,7 +391,7 @@ public class ConnectionFactoryImpl extends ConnectionFactory {
       // Establish a connection.
       //
 
-      final long startNanos = System.nanoTime();
+      final long startNanos = nanoTimeSupplier.getAsLong();
       PGStream newStream = null;
       try {
         try {

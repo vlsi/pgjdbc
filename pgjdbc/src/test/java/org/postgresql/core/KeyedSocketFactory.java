@@ -5,8 +5,13 @@
 
 package org.postgresql.core;
 
+import org.postgresql.PGProperty;
+
+import org.checkerframework.checker.nullness.qual.Nullable;
+
 import java.net.Socket;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
@@ -24,9 +29,30 @@ public class KeyedSocketFactory extends CannedSocketFactory {
       new ConcurrentHashMap<>();
   private final Supplier<Socket> sockets;
 
-  public KeyedSocketFactory(String key) {
+  public KeyedSocketFactory(@Nullable String key) {
     super(new byte[0]);
-    this.sockets = BY_KEY.get(key);
+    Supplier<Socket> supplier = key == null ? null : BY_KEY.get(key);
+    if (supplier == null) {
+      throw new IllegalArgumentException("No socket supplier registered for key: " + key);
+    }
+    this.sockets = supplier;
+  }
+
+  /**
+   * Registers {@code sockets} under a new key and configures {@link PGProperty#SOCKET_FACTORY} and
+   * {@link PGProperty#SOCKET_FACTORY_ARG} on {@code props}. Closing the returned handle removes the
+   * registration.
+   */
+  public static Registration register(Properties props, Supplier<Socket> sockets) {
+    String key = register(sockets);
+    PGProperty.SOCKET_FACTORY.set(props, KeyedSocketFactory.class.getName());
+    PGProperty.SOCKET_FACTORY_ARG.set(props, key);
+    return () -> unregister(key);
+  }
+
+  public interface Registration extends AutoCloseable {
+    @Override
+    void close();
   }
 
   /** Registers the sockets under a new key and returns the key. */
