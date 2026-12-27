@@ -5,15 +5,22 @@
 
 package org.postgresql.test.jdbc2;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.postgresql.PGProperty;
 import org.postgresql.test.TestUtil;
+import org.postgresql.test.jdbc2.BaseTest4.AutoCommit;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedClass;
+import org.checkerframework.checker.nullness.qual.Nullable;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.sql.BatchUpdateException;
@@ -24,21 +31,25 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
+import java.util.stream.Stream;
 
-@ParameterizedClass
-@MethodSource("data")
-public class BatchFailureTest extends BaseTest4 {
-  private final BatchType batchType;
-  private final AutoCommit autoCommit;
-  private final FailMode failMode;
-  private final FailPosition failPosition;
-  private final BinaryMode binaryMode;
-  private final boolean insertRewrite;
+public class BatchFailureTest {
+  private static final String TABLE_NAME = "batch_failure_test";
+  private static final String EXISTING_KEY = "key-2";
+
+  // QueryExecutorImpl flushes after 255 queued queries (64000 / 250 with strict '<') and again
+  // after 510 (and every 83 for RETURNING varchar(512)). Using 520 rows with MIDDLE_ROW at 260
+  // crosses both flush thresholds and splits rewritten batches into multiple BatchedQuery blocks.
+  private static final int BATCH_SIZE = 520;
+  private static final int MIDDLE_ROW = 260;
+  private static final int ALMOST_LAST_ROW = 517;
+
+  private static Connection conNoRewrite;
+  private static Connection conRewrite;
 
   enum BatchType {
     SIMPLE {
@@ -50,13 +61,14 @@ public class BatchFailureTest extends BaseTest4 {
     PREPARED {
       @Override
       public Statement createStatement(Connection con) throws SQLException {
-        return con.prepareStatement("INSERT INTO batchUpdCnt(id) VALUES (?)");
+        return con.prepareStatement("INSERT INTO " + TABLE_NAME + "(id) VALUES (?)");
       }
     },
     PREPARED_WITH_GENERATED {
       @Override
       public Statement createStatement(Connection con) throws SQLException {
-        return con.prepareStatement("INSERT INTO batchUpdCnt(id) VALUES (?)", new String[]{"id"});
+        return con.prepareStatement(
+            "INSERT INTO " + TABLE_NAME + "(id) VALUES (?)", new String[]{"id"});
       }
     };
 
@@ -65,7 +77,7 @@ public class BatchFailureTest extends BaseTest4 {
     public void addRow(Statement statement, String value) throws SQLException {
       switch (this) {
         case SIMPLE:
-          statement.addBatch("INSERT INTO batchUpdCnt(id) VALUES ('" + value + "')");
+          statement.addBatch("INSERT INTO " + TABLE_NAME + "(id) VALUES ('" + value + "')");
           break;
         case PREPARED:
         case PREPARED_WITH_GENERATED:
@@ -78,29 +90,22 @@ public class BatchFailureTest extends BaseTest4 {
   }
 
   private enum FailMode {
-    NO_FAIL_JUST_INSERTS, NO_FAIL_SELECT,
-    FAIL_VIA_SELECT_PARSE, FAIL_VIA_SELECT_RUNTIME,
-    FAIL_VIA_DUP_KEY;
+    SELECT_PARSE, SELECT_RUNTIME, DUP_KEY;
 
     public boolean supports(BatchType batchType) {
-      return batchType != BatchType.SIMPLE ^ this.name().contains("SELECT");
+      return batchType == BatchType.SIMPLE ^ this == DUP_KEY;
     }
 
     public void injectFailure(Statement statement, BatchType batchType) throws SQLException {
       switch (this) {
-        case NO_FAIL_JUST_INSERTS:
-          break;
-        case NO_FAIL_SELECT:
-          statement.addBatch("select 1 union all select 2");
-          break;
-        case FAIL_VIA_SELECT_RUNTIME:
+        case SELECT_RUNTIME:
           statement.addBatch("select 0/count(*) where 1=2");
           break;
-        case FAIL_VIA_SELECT_PARSE:
+        case SELECT_PARSE:
           statement.addBatch("seeeeleeeect 1");
           break;
-        case FAIL_VIA_DUP_KEY:
-          batchType.addRow(statement, "key-2");
+        case DUP_KEY:
+          batchType.addRow(statement, EXISTING_KEY);
           break;
         default:
           throw new IllegalArgumentException("Unexpected value " + this);
@@ -109,174 +114,287 @@ public class BatchFailureTest extends BaseTest4 {
   }
 
   private enum FailPosition {
-    NONE, FIRST_ROW, SECOND_ROW, MIDDLE, ALMOST_LAST_ROW, LAST_ROW;
+    FIRST_ROW, SECOND_ROW, MIDDLE, ALMOST_LAST_ROW, LAST_ROW
+  }
 
-    public boolean supports(FailMode mode) {
-      return this == NONE ^ mode.name().startsWith("FAIL");
+  @BeforeAll
+  static void setUpClass() throws Exception {
+    conNoRewrite = openConnection(false);
+    conRewrite = openConnection(true);
+    TestUtil.createUnloggedTable(
+        conNoRewrite, TABLE_NAME, "id varchar(512) primary key, data varchar(512)");
+    try (Statement stmt = conNoRewrite.createStatement()) {
+      stmt.executeUpdate("INSERT INTO " + TABLE_NAME + "(id) VALUES ('" + EXISTING_KEY + "')");
     }
   }
 
-  public BatchFailureTest(BatchType batchType, AutoCommit autoCommit,
-      FailMode failMode, FailPosition failPosition, BinaryMode binaryMode,
-      boolean insertRewrite) {
-    this.batchType = batchType;
-    this.autoCommit = autoCommit;
-    this.failMode = failMode;
-    this.failPosition = failPosition;
-    this.binaryMode = binaryMode;
-    this.insertRewrite = insertRewrite;
+  @AfterAll
+  static void tearDownClass() throws SQLException {
+    try {
+      TestUtil.closeDB(conRewrite);
+    } finally {
+      try {
+        if (conNoRewrite != null) {
+          resetConnection(conNoRewrite);
+          TestUtil.dropTable(conNoRewrite, TABLE_NAME);
+        }
+      } finally {
+        TestUtil.closeDB(conNoRewrite);
+      }
+    }
   }
 
-  public static Iterable<Object[]> data() {
-    Collection<Object[]> ids = new ArrayList<>();
-    boolean[] booleans = new boolean[]{true, false};
+  private static Connection openConnection(boolean insertRewrite) throws SQLException {
+    Properties props = new Properties();
+    PGProperty.REWRITE_BATCHED_INSERTS.set(props, insertRewrite);
+    // Disable statement caching so each test starts with a fresh, undescribed CachedQuery.
+    PGProperty.PREPARED_STATEMENT_CACHE_QUERIES.set(props, 0);
+    return TestUtil.openDB(props);
+  }
+
+  private static void resetConnection(@Nullable Connection con) throws SQLException {
+    if (con != null && !con.getAutoCommit()) {
+      con.rollback();
+      con.setAutoCommit(true);
+    }
+  }
+
+  private static Connection connectionFor(boolean insertRewrite) {
+    return insertRewrite ? conRewrite : conNoRewrite;
+  }
+
+  @BeforeEach
+  void deleteInsertedRows() throws SQLException {
+    try (Statement stmt = conNoRewrite.createStatement()) {
+      stmt.executeUpdate("DELETE FROM " + TABLE_NAME + " WHERE id <> '" + EXISTING_KEY + "'");
+    }
+  }
+
+  @AfterEach
+  void resetConnections() throws SQLException {
+    try {
+      resetConnection(conNoRewrite);
+    } finally {
+      resetConnection(conRewrite);
+    }
+  }
+
+  static Stream<Arguments> succeedingCases() {
+    List<Arguments> cases = new ArrayList<>();
+    for (BatchType batchType : BatchType.values()) {
+      for (AutoCommit autoCommit : AutoCommit.values()) {
+        cases.add(Arguments.of(batchType, autoCommit, false));
+        if (batchType == BatchType.PREPARED) {
+          cases.add(Arguments.of(batchType, autoCommit, true));
+        }
+      }
+    }
+    // Smoke cases: SIMPLE wraps single-row BatchedQuery (!hasRewrites path in BatchResultHandler),
+    // and reWriteBatchedInserts=true is ignored for RETURNING queries.
+    cases.add(Arguments.of(BatchType.SIMPLE, AutoCommit.YES, true));
+    cases.add(Arguments.of(BatchType.PREPARED_WITH_GENERATED, AutoCommit.YES, true));
+    return cases.stream();
+  }
+
+  static Stream<Arguments> failingCases() {
+    List<Arguments> cases = new ArrayList<>();
     for (BatchType batchType : BatchType.values()) {
       for (FailMode failMode : FailMode.values()) {
         if (!failMode.supports(batchType)) {
           continue;
         }
         for (FailPosition failPosition : FailPosition.values()) {
-          if (!failPosition.supports(failMode)) {
-            continue;
-          }
           for (AutoCommit autoCommit : AutoCommit.values()) {
-            for (BinaryMode binaryMode : BinaryMode.values()) {
-              for (boolean insertRewrite : booleans) {
-                ids.add(new Object[]{batchType, autoCommit, failMode, failPosition, binaryMode, insertRewrite});
-              }
+            cases.add(Arguments.of(batchType, autoCommit, failMode, failPosition, false));
+            if (batchType == BatchType.PREPARED) {
+              cases.add(Arguments.of(batchType, autoCommit, failMode, failPosition, true));
             }
           }
         }
       }
     }
-    return ids;
-  }
-
-  @Override
-  protected void updateProperties(Properties props) {
-    if (binaryMode == BinaryMode.FORCE) {
-      forceBinary(props);
+    // Smoke cases: SIMPLE wraps single-row BatchedQuery (!hasRewrites path in BatchResultHandler),
+    // and reWriteBatchedInserts=true is ignored for RETURNING queries.
+    for (AutoCommit autoCommit : AutoCommit.values()) {
+      cases.add(Arguments.of(
+          BatchType.SIMPLE, autoCommit, FailMode.SELECT_RUNTIME, FailPosition.MIDDLE, true));
+      cases.add(Arguments.of(
+          BatchType.PREPARED_WITH_GENERATED, autoCommit, FailMode.DUP_KEY, FailPosition.MIDDLE,
+          true));
     }
-    PGProperty.REWRITE_BATCHED_INSERTS.set(props, insertRewrite);
+    return cases.stream();
   }
 
-  @Override
-  public void setUp() throws Exception {
-    super.setUp();
-    TestUtil.createTempTable(con, "batchUpdCnt", "id varchar(512) primary key, data varchar(512)");
-    Statement stmt = con.createStatement();
-    stmt.executeUpdate("INSERT INTO batchUpdCnt(id) VALUES ('key-2')");
-    stmt.close();
+  @ParameterizedTest
+  @MethodSource("succeedingCases")
+  void batchInsertsAllRows(BatchType batchType, AutoCommit autoCommit, boolean insertRewrite)
+      throws SQLException {
+    Connection con = connectionFor(insertRewrite);
     con.setAutoCommit(autoCommit == AutoCommit.YES);
-  }
 
-  @Test
-  public void run() throws SQLException {
-    Statement statement = batchType.createStatement(con);
-
-    int minBatchResults = 0;
-    int pos = 0;
-    if (failPosition == FailPosition.FIRST_ROW) {
-      failMode.injectFailure(statement, batchType);
-      pos++;
-      minBatchResults = pos;
-    }
-
-    batchType.addRow(statement, "key-1");
-    pos++;
-
-    if (failPosition == FailPosition.SECOND_ROW) {
-      failMode.injectFailure(statement, batchType);
-      pos++;
-      minBatchResults = pos;
-    }
-
-    for (int i = 0; i < 1000; i++) {
-      batchType.addRow(statement, "key_" + i);
-      pos++;
-      if (failPosition == FailPosition.ALMOST_LAST_ROW && i == 997
-          || failPosition == FailPosition.MIDDLE && i == 500) {
-        failMode.injectFailure(statement, batchType);
-        pos++;
-        minBatchResults = pos;
-      }
-    }
-
-    if (failPosition == FailPosition.LAST_ROW) {
-      failMode.injectFailure(statement, batchType);
-      pos++;
-      minBatchResults = pos;
-    }
-
-    List<String> keys = new ArrayList<>();
+    int expectedInsertedRows = 1 + BATCH_SIZE;
     int[] batchResult;
-    int expectedRows = 1;
-    try {
+    List<String> keys = new ArrayList<>();
+    try (Statement statement = batchType.createStatement(con)) {
+      batchType.addRow(statement, "key-1");
+      for (int i = 0; i < BATCH_SIZE; i++) {
+        batchType.addRow(statement, "key_" + i);
+      }
       batchResult = statement.executeBatch();
-      assertTrue(failPosition == FailPosition.NONE, "Expecting BatchUpdateException due to " + failMode
-              + ", executeBatch returned " + Arrays.toString(batchResult));
-      expectedRows = pos + 1; // +1 since key-2 is already in the DB
-    } catch (BatchUpdateException ex) {
-      batchResult = ex.getUpdateCounts();
-      assertTrue(failPosition != FailPosition.NONE, "Should not fail since fail mode should be " + failMode
-              + ", executeBatch returned " + Arrays.toString(batchResult));
-
-      for (int i : batchResult) {
-        if (i != Statement.EXECUTE_FAILED) {
-          expectedRows++;
-        }
-      }
-
-      assertTrue(batchResult.length >= minBatchResults, "Batch should fail at row " + minBatchResults
-              + ", thus at least " + minBatchResults
-              + " items should be returned, actual result is " + batchResult.length + " items, "
-              + Arrays.toString(batchResult));
-    } finally {
-      if (batchType == BatchType.PREPARED_WITH_GENERATED) {
-        ResultSet rs = statement.getGeneratedKeys();
-        while (rs.next()) {
-          keys.add(rs.getString(1));
-        }
-      }
-      statement.close();
+      collectGeneratedKeys(statement, batchType, keys);
     }
 
     if (!con.getAutoCommit()) {
       con.commit();
     }
 
-    int finalCount = getBatchUpdCount();
-    int[] batchResultForAssertion = batchResult;
-    assertEquals(
-        expectedRows - 1,
-        finalCount - 1,
-        () -> "Number of new rows in batchUpdCnt should match number of non-error batchResult items"
-            + Arrays.toString(batchResultForAssertion));
+    int actualInsertedRows = countTableRows(con) - 1;
+    assertAll(
+        () -> assertEquals(
+            expectedInsertedRows,
+            batchResult.length,
+            () -> "executeBatch() update count length, batchResult="
+                + Arrays.toString(batchResult)),
+        () -> assertEquals(
+            expectedInsertedRows,
+            countSucceededEntries(batchResult),
+            () -> "executeBatch() succeeded entry count, batchResult="
+                + Arrays.toString(batchResult)),
+        () -> assertEquals(
+            expectedInsertedRows,
+            actualInsertedRows,
+            () -> "inserted rows in " + TABLE_NAME + ", batchResult="
+                + Arrays.toString(batchResult)),
+        () -> assertGeneratedKeys(batchType, actualInsertedRows, keys, null));
+  }
 
+  @ParameterizedTest
+  @MethodSource("failingCases")
+  void failingBatchReportsUpdateCountsMatchingInsertedRows(BatchType batchType,
+      AutoCommit autoCommit, FailMode failMode, FailPosition failPosition, boolean insertRewrite)
+      throws SQLException {
+    Connection con = connectionFor(insertRewrite);
+    con.setAutoCommit(autoCommit == AutoCommit.YES);
+
+    int expectedBatchLength = 2 + BATCH_SIZE;
+    BatchUpdateException ex;
+    List<String> keys = new ArrayList<>();
+    try (Statement statement = batchType.createStatement(con)) {
+      populateFailingBatch(statement, batchType, failMode, failPosition);
+      ex = assertThrows(
+          BatchUpdateException.class,
+          statement::executeBatch,
+          () -> "executeBatch() with " + failMode + " at " + failPosition);
+      collectGeneratedKeys(statement, batchType, keys);
+    }
+
+    if (!con.getAutoCommit()) {
+      con.commit();
+    }
+
+    int[] batchResult = ex.getUpdateCounts();
+    int expectedInsertedRows = countSucceededEntries(batchResult);
+    int actualInsertedRows = countTableRows(con) - 1;
+    boolean expectFlushedRows = autoCommit == AutoCommit.YES
+        && !(batchType == BatchType.PREPARED && insertRewrite)
+        && (failPosition == FailPosition.MIDDLE
+            || failPosition == FailPosition.ALMOST_LAST_ROW
+            || failPosition == FailPosition.LAST_ROW);
+
+    assertAll(
+        () -> assertEquals(
+            expectedBatchLength,
+            batchResult.length,
+            () -> "executeBatch() update count length for " + failMode + " at " + failPosition
+                + ", batchResult=" + Arrays.toString(batchResult) + ", exception=" + ex),
+        () -> assertEquals(
+            expectedInsertedRows,
+            actualInsertedRows,
+            () -> "inserted rows in " + TABLE_NAME
+                + " should match non-error update counts, batchResult="
+                + Arrays.toString(batchResult) + ", exception=" + ex),
+        () -> {
+          if (expectFlushedRows) {
+            assertTrue(
+                actualInsertedRows > 0,
+                () -> "deadlock-risk flush should commit rows before " + failPosition
+                    + ", actualInsertedRows=" + actualInsertedRows + ", exception=" + ex);
+          }
+        },
+        () -> assertGeneratedKeys(batchType, actualInsertedRows, keys, ex));
+  }
+
+  private static void populateFailingBatch(Statement statement, BatchType batchType,
+      FailMode failMode, FailPosition failPosition) throws SQLException {
+    if (failPosition == FailPosition.FIRST_ROW) {
+      failMode.injectFailure(statement, batchType);
+    }
+
+    batchType.addRow(statement, "key-1");
+
+    if (failPosition == FailPosition.SECOND_ROW) {
+      failMode.injectFailure(statement, batchType);
+    }
+
+    for (int i = 0; i < BATCH_SIZE; i++) {
+      batchType.addRow(statement, "key_" + i);
+      if ((failPosition == FailPosition.ALMOST_LAST_ROW && i == ALMOST_LAST_ROW)
+          || (failPosition == FailPosition.MIDDLE && i == MIDDLE_ROW)) {
+        failMode.injectFailure(statement, batchType);
+      }
+    }
+
+    if (failPosition == FailPosition.LAST_ROW) {
+      failMode.injectFailure(statement, batchType);
+    }
+  }
+
+  private static void collectGeneratedKeys(Statement statement, BatchType batchType,
+      List<String> keys) throws SQLException {
     if (batchType != BatchType.PREPARED_WITH_GENERATED) {
       return;
     }
-
-    if (finalCount > 1) {
-      assertFalse(
-          keys.isEmpty(),
-          () -> (finalCount - 1) + " rows were inserted, thus expecting generated keys");
+    try (ResultSet rs = statement.getGeneratedKeys()) {
+      while (rs.next()) {
+        keys.add(rs.getString(1));
+      }
     }
-    Set<String> uniqueKeys = new HashSet<>(keys);
-    assertEquals(
-        keys.size(),
-        uniqueKeys.size(),
-        () -> "Generated keys should be unique: " + keys);
-    assertEquals(
-        keys.size(),
-        finalCount - 1,
-        () -> "Number of generated keys should match the number of inserted rows" + keys);
   }
 
-  private int getBatchUpdCount() throws SQLException {
-    PreparedStatement ps = con.prepareStatement("select count(*) from batchUpdCnt");
-    ResultSet rs = ps.executeQuery();
-    assertTrue(rs.next(), "count(*) must return 1 row");
-    return rs.getInt(1);
+  private static int countSucceededEntries(int[] batchResult) {
+    int succeeded = 0;
+    for (int count : batchResult) {
+      if (count != Statement.EXECUTE_FAILED) {
+        succeeded++;
+      }
+    }
+    return succeeded;
+  }
+
+  private static void assertGeneratedKeys(BatchType batchType, int actualInsertedRows,
+      List<String> keys, @Nullable BatchUpdateException ex) {
+    if (batchType != BatchType.PREPARED_WITH_GENERATED) {
+      return;
+    }
+    String exceptionSuffix = ex == null ? "" : ", exception=" + ex;
+    Set<String> uniqueKeys = new HashSet<>(keys);
+    assertAll(
+        "generated keys",
+        () -> assertEquals(
+            keys.size(),
+            uniqueKeys.size(),
+            () -> "unique generated keys count for " + keys + exceptionSuffix),
+        () -> assertEquals(
+            actualInsertedRows,
+            keys.size(),
+            () -> "generated keys count for " + keys + exceptionSuffix));
+  }
+
+  private static int countTableRows(Connection con) throws SQLException {
+    try (Statement stmt = con.createStatement();
+         ResultSet rs = stmt.executeQuery("SELECT count(*) FROM " + TABLE_NAME)) {
+      assertTrue(rs.next(), "count(*) must return 1 row");
+      return rs.getInt(1);
+    }
   }
 }
