@@ -5,23 +5,33 @@
 
 package org.postgresql.core;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.postgresql.util.Await;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
 
 import java.io.IOException;
+import java.lang.ref.SoftReference;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.concurrent.Callable;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  *
@@ -101,33 +111,245 @@ class AsciiStringInternerTest {
   }
 
   @Test
-  void garbageCleaning() throws Exception {
-    final byte[] bytes = new byte[100000];
-    for (int i = 0; i < 100000; i++) {
-      bytes[i] = (byte) ThreadLocalRandom.current().nextInt(128);
+  void getStringPurgesEnqueuedClearedEntries() throws Exception {
+    AsciiStringInterner interner = new AsciiStringInterner();
+    byte[] firstBytes = ascii("first");
+    byte[] secondBytes = ascii("second");
+    byte[] keptBytes = ascii("kept");
+
+    String first = interner.getString(firstBytes, 0, firstBytes.length, null);
+    String second = interner.getString(secondBytes, 0, secondBytes.length, null);
+    String kept = interner.getString(keptBytes, 0, keptBytes.length, null);
+
+    clearAndEnqueue(findReference(interner, first), "first");
+    clearAndEnqueue(findReference(interner, second), "second");
+
+    String returned = interner.getString(keptBytes, 0, keptBytes.length, null);
+
+    assertAll(
+        () -> assertSame(kept, returned, "getString(\"kept\")"),
+        () -> assertEquals("AsciiStringInterner ['kept']", interner.toString(),
+            "cache after getString(\"kept\")"));
+  }
+
+  @Test
+  void getStringIfPresentPurgesEnqueuedClearedEntries() throws Exception {
+    AsciiStringInterner interner = new AsciiStringInterner();
+    byte[] firstBytes = ascii("first");
+    byte[] secondBytes = ascii("second");
+    byte[] keptBytes = ascii("kept");
+    byte[] uncachedBytes = ascii("uncached");
+
+    String first = interner.getString(firstBytes, 0, firstBytes.length, null);
+    String second = interner.getString(secondBytes, 0, secondBytes.length, null);
+    String kept = interner.getString(keptBytes, 0, keptBytes.length, null);
+
+    clearAndEnqueue(findReference(interner, first), "first");
+    clearAndEnqueue(findReference(interner, second), "second");
+
+    String returned = interner.getStringIfPresent(uncachedBytes, 0, uncachedBytes.length, null);
+
+    assertAll(
+        () -> assertEquals("uncached", returned, "getStringIfPresent(\"uncached\")"),
+        () -> assertEquals("AsciiStringInterner ['kept']", interner.toString(),
+            "cache after getStringIfPresent(\"uncached\")"),
+        () -> assertSame(kept, interner.getStringIfPresent(keptBytes, 0, keptBytes.length, null),
+            "getStringIfPresent(\"kept\")"));
+  }
+
+  @Test
+  void staleDisposedReferenceDoesNotEvictReplacementEntry() throws Exception {
+    AsciiStringInterner interner = new AsciiStringInterner();
+    byte[] targetBytes = ascii("target");
+    byte[] triggerBytes = ascii("trigger");
+
+    String first = interner.getString(targetBytes, 0, targetBytes.length, null);
+    SoftReference<String> staleRef = findReference(interner, first);
+
+    staleRef.clear();
+    String replacement = interner.getString(targetBytes, 0, targetBytes.length, null);
+    assertTrue(staleRef.enqueue(), "staleRef.enqueue()");
+
+    interner.getStringIfPresent(triggerBytes, 0, triggerBytes.length, null);
+
+    assertAll(
+        () -> assertEquals("target", replacement, "re-interned getString(\"target\")"),
+        () -> assertNotSame(first, replacement, "re-interned getString(\"target\")"),
+        () -> assertSame(
+            replacement,
+            interner.getStringIfPresent(targetBytes, 0, targetBytes.length, null),
+            "getStringIfPresent(\"target\") after stale dispose"),
+        () -> assertEquals("AsciiStringInterner ['target']", interner.toString(),
+            "cache after stale dispose"));
+  }
+
+  @Test
+  void clearedStagedEntryIsReplacedOnGetString() throws Exception {
+    AsciiStringInterner interner = new AsciiStringInterner();
+    String staged = "stagedValue";
+    byte[] bytes = ascii(staged);
+
+    assertTrue(interner.putString(staged), "putString(\"stagedValue\")");
+    SoftReference<String> stagedRef = findReference(interner, staged);
+    stagedRef.clear();
+
+    String reloaded = interner.getString(bytes, 0, bytes.length, null);
+    String second = interner.getString(bytes, 0, bytes.length, null);
+
+    assertAll(
+        () -> assertEquals(staged, reloaded, "getString(\"stagedValue\") after clear"),
+        () -> assertNotSame(staged, reloaded, "getString(\"stagedValue\") after clear"),
+        () -> assertSame(reloaded, second, "second getString(\"stagedValue\")"));
+  }
+
+  @Test
+  void getStringIfPresentOnClearedEntryDecodesWithoutCaching() throws Exception {
+    AsciiStringInterner interner = new AsciiStringInterner();
+    byte[] bytes = ascii("transient");
+
+    String interned = interner.getString(bytes, 0, bytes.length, null);
+    findReference(interner, interned).clear();
+
+    String first = interner.getStringIfPresent(bytes, 0, bytes.length, null);
+    String second = interner.getStringIfPresent(bytes, 0, bytes.length, null);
+
+    assertAll(
+        () -> assertEquals("transient", first, "first getStringIfPresent(\"transient\")"),
+        () -> assertEquals("transient", second, "second getStringIfPresent(\"transient\")"),
+        () -> assertNotSame(first, second, "getStringIfPresent(\"transient\") calls"));
+  }
+
+  @Test
+  void internedStringIsCollectibleAfterSoftReferenceClears() throws Exception {
+    AsciiStringInterner interner = new AsciiStringInterner();
+    byte[] bytes = ascii("collectibleValue");
+    WeakReference<String> weakRef = internAsWeakReference(interner, bytes);
+
+    SoftReference<String> cachedRef = findSingleReference(interner);
+    cachedRef.clear();
+
+    Await.until(
+        "interned String should be garbage collected once its SoftReference is cleared",
+        Duration.ofSeconds(10),
+        () -> {
+          System.gc();
+          return weakRef.get() == null;
+        });
+
+    // Keep interner reachable across System.gc() without Java 9's Reference.reachabilityFence.
+    assertEquals("AsciiStringInterner ['collectibleValue']", interner.toString(),
+        "cache after the String is collected");
+  }
+
+  @Test
+  void concurrentAccessPreservesSharedEntriesWhilePurgingClearedEntries() throws Exception {
+    final int threads = 4;
+    final int sharedCount = 64;
+    final int ephemeralPerThread = 32;
+    final int rounds = 4;
+
+    final String[] sharedExpected = new String[sharedCount];
+    final byte[][] sharedBytes = new byte[sharedCount][];
+    for (int i = 0; i < sharedCount; i++) {
+      sharedExpected[i] = "shared_" + i;
+      sharedBytes[i] = ascii(sharedExpected[i]);
     }
+
     final AsciiStringInterner interner = new AsciiStringInterner();
-    final LongAdder length = new LongAdder();
-    final Callable<Void> c = () -> {
-      for (int i = 0; i < 25000; i++) {
-        String str;
-        try {
-          str = interner.getString(bytes, 0, ThreadLocalRandom.current().nextInt(1000, bytes.length), null);
-        } catch (IOException e) {
-          throw new IllegalStateException(e);
-        }
-        length.add(str.length());
-      }
-      return null;
-    };
-    final ExecutorService exec = Executors.newCachedThreadPool();
+    final AtomicReferenceArray<String> canonical = new AtomicReferenceArray<>(sharedCount);
+    final CyclicBarrier startBarrier = new CyclicBarrier(threads);
+    final ExecutorService exec = Executors.newFixedThreadPool(threads);
     try {
-      exec.invokeAll(Arrays.asList(c, c, c, c));
+      List<Future<Void>> futures = new ArrayList<>(threads);
+      for (int t = 0; t < threads; t++) {
+        final int threadId = t;
+        final String[] ephemeralExpected = new String[ephemeralPerThread];
+        final byte[][] ephemeralBytes = new byte[ephemeralPerThread][];
+        for (int i = 0; i < ephemeralPerThread; i++) {
+          ephemeralExpected[i] = "ephemeral_" + threadId + "_" + i;
+          ephemeralBytes[i] = ascii(ephemeralExpected[i]);
+        }
+
+        futures.add(exec.submit(() -> {
+          startBarrier.await(10, TimeUnit.SECONDS);
+          for (int round = 0; round < rounds; round++) {
+            for (int i = 0; i < sharedCount; i++) {
+              byte[] bytes = sharedBytes[i];
+              String interned = interner.getString(bytes, 0, bytes.length, null);
+              assertEquals(sharedExpected[i], interned, "getString(" + sharedExpected[i] + ")");
+              canonical.compareAndSet(i, null, interned);
+              String expectedInstance = canonical.get(i);
+              assertSame(expectedInstance, interned, "getString(" + sharedExpected[i] + ")");
+              assertSame(
+                  expectedInstance,
+                  interner.getStringIfPresent(bytes, 0, bytes.length, null),
+                  "getStringIfPresent(" + sharedExpected[i] + ")");
+            }
+            for (int i = 0; i < ephemeralPerThread; i++) {
+              byte[] bytes = ephemeralBytes[i];
+              String ephemeral = interner.getString(bytes, 0, bytes.length, null);
+              assertEquals(
+                  ephemeralExpected[i], ephemeral, "getString(" + ephemeralExpected[i] + ")");
+              clearAndEnqueue(findReference(interner, ephemeral), ephemeralExpected[i]);
+            }
+          }
+          return null;
+        }));
+      }
+
+      for (Future<Void> future : futures) {
+        future.get(30, TimeUnit.SECONDS);
+      }
     } finally {
-      exec.shutdown();
+      exec.shutdownNow();
     }
-    //this is really just done to make sure java cannot tell that nothing is really being done
-    assertTrue(length.sum() > 0);
+    assertTrue(exec.awaitTermination(10, TimeUnit.SECONDS), "executor termination");
+
+    byte[] drainBytes = ascii("drain");
+    assertEquals("drain", interner.getStringIfPresent(drainBytes, 0, drainBytes.length, null),
+        "getStringIfPresent(\"drain\")");
+
+    List<Executable> checks = new ArrayList<>(sharedCount + 2);
+    checks.add(() -> assertEquals(sharedCount, interner.cache.size(),
+        () -> "cache size after draining enqueued references: " + interner));
+    checks.add(() -> assertNull(interner.refQueue.poll(), "refQueue.poll() after drain"));
+    for (int i = 0; i < sharedCount; i++) {
+      final int idx = i;
+      checks.add(() -> assertSame(
+          canonical.get(idx),
+          interner.getStringIfPresent(sharedBytes[idx], 0, sharedBytes[idx].length, null),
+          "getStringIfPresent(" + sharedExpected[idx] + ") after concurrent run"));
+    }
+    assertAll(checks);
+  }
+
+  private static byte[] ascii(String value) {
+    return value.getBytes(StandardCharsets.US_ASCII);
+  }
+
+  private static SoftReference<String> findReference(AsciiStringInterner interner, String target) {
+    for (SoftReference<String> ref : interner.cache.values()) {
+      if (ref.get() == target) {
+        return ref;
+      }
+    }
+    throw new AssertionError("No cached reference found for: " + target);
+  }
+
+  private static SoftReference<String> findSingleReference(AsciiStringInterner interner) {
+    assertEquals(1, interner.cache.size(), "cache size");
+    return interner.cache.values().iterator().next();
+  }
+
+  private static void clearAndEnqueue(SoftReference<String> ref, String label) {
+    // Call clear() before enqueue() because Java 8 Reference.enqueue() does not clear the referent.
+    ref.clear();
+    assertTrue(ref.enqueue(), "enqueue(" + label + ")");
+  }
+
+  private static WeakReference<String> internAsWeakReference(
+      AsciiStringInterner interner, byte[] bytes) throws IOException {
+    return new WeakReference<>(interner.getString(bytes, 0, bytes.length, null));
   }
 
   /**
