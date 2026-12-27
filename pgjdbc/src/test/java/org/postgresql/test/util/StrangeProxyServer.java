@@ -33,24 +33,35 @@ public class StrangeProxyServer implements Closeable {
     this.serverSock.setSoTimeout(100);
     doAsync(() -> {
       while (keepRunning) {
+        Socket sourceSock = null;
         try {
-          Socket sourceSock = serverSock.accept();
+          sourceSock = serverSock.accept();
           clientSockets.add(sourceSock);
           final long acceptedAt = System.currentTimeMillis();
           Socket destSock = new Socket(destHost, destPort);
           clientSockets.add(destSock);
-          doAsync(() -> transferOneByOne(acceptedAt, sourceSock, destSock));
-          doAsync(() -> transferOneByOne(acceptedAt, destSock, sourceSock));
+          if (!keepRunning) {
+            closeQuietly(sourceSock);
+            closeQuietly(destSock);
+            clientSockets.remove(sourceSock);
+            clientSockets.remove(destSock);
+            break;
+          }
+          Socket acceptedSource = sourceSock;
+          doAsync(() -> transferOneByOne(acceptedAt, acceptedSource, destSock));
+          doAsync(() -> transferOneByOne(acceptedAt, destSock, acceptedSource));
         } catch (SocketTimeoutException ignore) {
         } catch (IOException e) {
-          throw new RuntimeException(e);
+          if (sourceSock != null) {
+            closeQuietly(sourceSock);
+            clientSockets.remove(sourceSock);
+          }
+          if (keepRunning) {
+            throw new RuntimeException(e);
+          }
         }
       }
-      try {
-        serverSock.close();
-      } catch (IOException ignore) {
-        // ignore
-      }
+      closeQuietly(serverSock);
     });
   }
 
@@ -61,6 +72,8 @@ public class StrangeProxyServer implements Closeable {
   @Override
   public void close() {
     this.keepRunning = false;
+    closeAllClients();
+    closeQuietly(serverSock);
   }
 
   public void stopForwardingOlderClients() {
@@ -77,13 +90,17 @@ public class StrangeProxyServer implements Closeable {
    */
   public void closeAllClients() {
     for (Socket socket : clientSockets) {
-      try {
-        socket.close();
-      } catch (IOException ignore) {
-        // ignore
-      }
+      closeQuietly(socket);
+      clientSockets.remove(socket);
     }
-    clientSockets.clear();
+  }
+
+  private static void closeQuietly(Closeable closeable) {
+    try {
+      closeable.close();
+    } catch (IOException ignore) {
+      // ignore
+    }
   }
 
   private static void doAsync(Runnable task) {
